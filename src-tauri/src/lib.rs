@@ -54,9 +54,26 @@ fn on_hotkey(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let cap = selection::capture();
+        append_capture_log(&app, &cap);
         show_capture(&app, cap);
         app.state::<AppState>().capturing.store(false, Ordering::SeqCst);
     });
+}
+
+/// 每次取词追加一行到 capture.log（不记录选中的正文），超过 256KB 时清空重来。
+fn append_capture_log(app: &AppHandle, cap: &Capture) {
+    use std::io::Write;
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    let path = dir.join("capture.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+    let result = match &cap.text {
+        Some(t) => format!("ok {} chars", t.chars().count()),
+        None => "FAIL".to_string(),
+    };
+    let _ = writeln!(f, "{}\t{}\t{}\t{}", db::now_ms(), cap.source_app, result, cap.log);
 }
 
 fn show_capture(app: &AppHandle, cap: Capture) {

@@ -14,6 +14,9 @@ pub struct Capture {
     pub error: Option<String>,
     pub source_title: String,
     pub source_app: String,
+    /// 本次取词各步骤的结果，写入日志用于排查
+    #[serde(skip)]
+    pub log: String,
 }
 
 #[cfg(windows)]
@@ -139,20 +142,87 @@ mod win {
         Empty,
     }
 
+    /// 发送一次 Ctrl+C，等剪贴板序号变化。返回是否变化及耗时。
+    fn copy_once(wait: Duration) -> (bool, u128) {
+        let t0 = Instant::now();
+        let before = unsafe { GetClipboardSequenceNumber() };
+        send(&[key(VK_CONTROL, false), key(VK_C, false), key(VK_C, true), key(VK_CONTROL, true)]);
+        let deadline = t0 + wait;
+        while Instant::now() < deadline {
+            if unsafe { GetClipboardSequenceNumber() } != before {
+                return (true, t0.elapsed().as_millis());
+            }
+            sleep(Duration::from_millis(10));
+        }
+        (false, t0.elapsed().as_millis())
+    }
+
+    /// 剪贴板序号变化后，源程序可能还没写完（网页常先清空再异步写入），多读几次。
+    fn read_text(cb: &mut arboard::Clipboard) -> Option<String> {
+        for _ in 0..10 {
+            if let Ok(t) = cb.get_text() {
+                let t = t.trim().to_string();
+                if !t.is_empty() {
+                    return Some(t);
+                }
+            }
+            sleep(Duration::from_millis(40));
+        }
+        None
+    }
+
+    /// 兜底：通过 UI Automation 直接读取焦点控件里选中的文字，不经过剪贴板。
+    /// Chrome/Edge 网页、Word、记事本等支持；很多 PDF 阅读器不支持。
+    fn uia_selection() -> Option<String> {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+        };
+        unsafe {
+            let inited = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let result = (|| -> windows::core::Result<String> {
+                let auto: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                let el = auto.GetFocusedElement()?;
+                let pat = el.GetCurrentPattern(UIA_TextPatternId)?;
+                let pat: IUIAutomationTextPattern = pat.cast()?;
+                let ranges = pat.GetSelection()?;
+                let mut out = String::new();
+                for i in 0..ranges.Length()? {
+                    let text = ranges.GetElement(i)?.GetText(-1)?;
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(&text.to_string());
+                }
+                Ok(out)
+            })();
+            if inited {
+                CoUninitialize();
+            }
+            result.ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        }
+    }
+
     pub fn capture() -> Capture {
         let hwnd = unsafe { GetForegroundWindow() };
         let source_title = window_title(hwnd);
         let source_app = process_name(hwnd);
-        let fail = |msg: &str| Capture {
-            text: None,
-            error: Some(msg.to_string()),
+        let mut log: Vec<String> = Vec::new();
+        let done = |text: Option<String>, error: Option<&str>, log: Vec<String>| Capture {
+            text,
+            error: error.map(str::to_string),
             source_title: source_title.clone(),
             source_app: source_app.clone(),
+            log: log.join("; "),
         };
 
         let mut cb = match arboard::Clipboard::new() {
             Ok(c) => c,
-            Err(e) => return fail(&format!("无法打开剪贴板：{e}")),
+            Err(e) => return done(None, Some(&format!("无法打开剪贴板：{e}")), log),
         };
         let saved = if let Ok(t) = cb.get_text() {
             Saved::Text(t)
@@ -163,41 +233,43 @@ mod win {
         };
 
         release_modifiers();
-        let before = unsafe { GetClipboardSequenceNumber() };
-        send(&[key(VK_CONTROL, false), key(VK_C, false), key(VK_C, true), key(VK_CONTROL, true)]);
+        // 修饰键刚抬起时，部分程序（尤其浏览器）还没处理完按键状态，稍等再发 Ctrl+C
+        sleep(Duration::from_millis(50));
 
-        let deadline = Instant::now() + Duration::from_millis(600);
-        let mut changed = false;
-        while Instant::now() < deadline {
-            if unsafe { GetClipboardSequenceNumber() } != before {
-                changed = true;
-                break;
-            }
-            sleep(Duration::from_millis(15));
-        }
-        if !changed {
-            return fail("没有取到选中的文字。请确认已选中文字；受保护或以管理员身份运行的窗口无法读取。");
-        }
-        // 序号变化后，源程序可能还在写入多种格式，稍等再读
-        sleep(Duration::from_millis(40));
+        // 第一次失败后再试一次，等待更久：网页应用的复制有时是异步的
         let mut text = None;
-        for _ in 0..5 {
-            if let Ok(t) = cb.get_text() {
-                text = Some(t);
-                break;
+        let mut clipboard_changed = false;
+        for (attempt, wait_ms) in [(1, 500u64), (2, 1000)] {
+            let (changed, ms) = copy_once(Duration::from_millis(wait_ms));
+            log.push(format!("ctrl+c#{attempt}: {}", if changed { format!("changed {ms}ms") } else { format!("no change {ms}ms") }));
+            if changed {
+                clipboard_changed = true;
+                text = read_text(&mut cb);
+                log.push(format!("read: {}", if text.is_some() { "ok" } else { "no text" }));
+                if text.is_some() {
+                    break;
+                }
             }
-            sleep(Duration::from_millis(30));
+            sleep(Duration::from_millis(60));
         }
 
-        let _ = match saved {
-            Saved::Text(t) => cb.set_text(t),
-            Saved::Image(img) => cb.set_image(img),
-            Saved::Empty => cb.clear(),
-        };
+        if clipboard_changed {
+            let _ = match saved {
+                Saved::Text(t) => cb.set_text(t),
+                Saved::Image(img) => cb.set_image(img),
+                Saved::Empty => cb.clear(),
+            };
+        }
 
-        match text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
-            Some(t) => Capture { text: Some(t), error: None, source_title, source_app },
-            None => fail("复制到的内容不是文字（可能是图片或文件）。"),
+        if text.is_none() {
+            text = uia_selection();
+            log.push(format!("uia: {}", if text.is_some() { "ok" } else { "none" }));
+        }
+
+        match text {
+            Some(t) => done(Some(t), None, log),
+            None if clipboard_changed => done(None, Some("复制到的内容不是文字。如果这是 PDF，它可能是扫描件或图片，没有可复制的文字层。"), log),
+            None => done(None, Some("没有取到选中的文字。请确认已选中文字；也可以试试先手动 Ctrl+C，若手动也复制不了，说明该内容禁止复制或没有文字层。"), log),
         }
     }
 }

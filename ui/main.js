@@ -206,6 +206,7 @@ async function renderSettings() {
         <h2>数据位置</h2>
         <p><code>${esc(s.data_dir)}\\synapse.db</code></p>
         <p class="muted">所有记录只保存在本机。Google Drive 同步在第三期加入。</p>
+        <p class="muted">取词失败时，同目录下的 <code>capture.log</code> 记录了每次取词的步骤（不含选中的正文），把相关几行发给开发者即可定位原因。</p>
       </section>
     </div>`;
 
