@@ -258,6 +258,20 @@ fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<bool> {
 
 // ---------- 启动 ----------
 
+/// 退出：先注销快捷键、关掉窗口，再正常退出；1.5 秒后仍未退出就强制结束进程，
+/// 避免残留进程占用文件导致卸载失败。
+fn quit_app(app: &AppHandle) {
+    let _ = app.global_shortcut().unregister_all();
+    for (_, w) in app.webview_windows() {
+        let _ = w.destroy();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::process::exit(0);
+    });
+    app.exit(0);
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开笔记本", true, None::<&str>)?;
     let review = MenuItem::with_id(app, "review", "每周回顾", true, None::<&str>)?;
@@ -276,7 +290,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "review" => show_main(app, Some("review")),
             "todos" => show_main(app, Some("todos")),
             "settings" => show_main(app, Some("settings")),
-            "quit" => app.exit(0),
+            "quit" => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
