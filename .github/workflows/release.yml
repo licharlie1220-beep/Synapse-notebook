@@ -1,0 +1,67 @@
+name: Release
+
+# 在 Actions 页面手动运行（Run workflow）：按 tauri.conf.json 的版本号打包，并创建一个“草稿” Release。
+# 草稿只有仓库成员看得到，确认无误后在 GitHub 上点 Publish 才会公开，同时生成 vX.Y.Z 标签。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend tooling
+        run: npm ci
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          gh release view "v$v" 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "v$v 已经有 Release 了，先改版本号" }
+          $global:LASTEXITCODE = 0
+          if (-not (Test-Path "docs/releases/v$v.md")) { throw "缺少发布说明 docs/releases/v$v.md" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build installer
+        run: npx tauri build
+
+      # GitHub 会改掉文件名里的中文和空格，这里换成英文名
+      - name: Rename installer
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe.FullName "dist/Synapse-Notebook-$v-setup.exe"
+          (Get-FileHash "dist/Synapse-Notebook-$v-setup.exe" -Algorithm SHA256).Hash | Out-File -Encoding ascii "dist/Synapse-Notebook-$v-setup.exe.sha256"
+
+      - name: Create draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $t = "v${{ steps.ver.outputs.version }}"
+          gh release create $t (Get-ChildItem dist/*).FullName --draft --target "${{ github.sha }}" --title "Synapse 笔记 $t" --notes-file "docs/releases/$t.md"
