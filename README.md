@@ -37,8 +37,8 @@ Windows 托盘小工具：在任意窗口选中文字，按快捷键，一键存
 ## 发布新版本（维护者）
 
 1. 改 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号，写好 `docs/releases/vX.Y.Z.md`，合并到 main。
-2. 推送标签 `vX.Y.Z`。Actions 会打包并创建一个**草稿** Release。
-3. 在 Releases 页面检查草稿，点 **Publish release** 公开。
+2. 打开 **Actions → Release → Run workflow**。它会打包并创建一个**草稿** Release。
+3. 在 Releases 页面检查草稿，点 **Publish release** 公开，同时生成 `vX.Y.Z` 标签。
 
 ## 已知局限
 
