@@ -30,11 +30,15 @@ Windows 托盘小工具：在任意窗口选中文字，按快捷键，一键存
 
 ## 安装
 
-1. 打开仓库的 **Actions** → 最新一次成功的 “Build Windows installer” → 页面底部 **Artifacts** 下载 `synapse-notebook-windows-installer`。
-2. 解压后运行 `Synapse 笔记_x.y.z_x64-setup.exe`。安装包未签名，Windows SmartScreen 会提示，点「更多信息」→「仍要运行」。
-3. 安装到当前用户目录，不需要管理员权限。
-4. 升级时直接运行新版安装包覆盖安装，笔记会保留。安装和卸载时会自动结束正在运行的程序。
-5. 卸载请用“设置 → 应用 → 已安装的应用”，不要直接删安装文件夹。关闭主窗口只是隐藏到托盘，彻底退出请用托盘菜单的“退出”。0.3.0 及更早版本卸载时如果提示“正在运行，无法终止”，先安装新版覆盖，再卸载。
+从 [Releases](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest) 下载 `Synapse-Notebook-x.y.z-setup.exe` 运行即可。浏览器和 SmartScreen 的提示、升级和卸载见 [安装说明](docs/INSTALL.md)。
+
+想试最新的开发版：仓库 **Actions** → 最新一次成功的 “Build Windows installer” → 页面底部 **Artifacts**。
+
+## 发布新版本（维护者）
+
+1. 改 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号，写好 `docs/releases/vX.Y.Z.md`，合并到 main。
+2. 推送标签 `vX.Y.Z`。Actions 会打包并创建一个**草稿** Release。
+3. 在 Releases 页面检查草稿，点 **Publish release** 公开。
 
 ## 已知局限
 
