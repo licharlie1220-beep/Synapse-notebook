@@ -1,4 +1,4 @@
-//! 第二期：每周回顾、下周待办、可选的 Gemini 建议。
+//! 第二期：每周回顾、下周待办、可选的 AI 建议。
 
 use crate::schedule::{self, Schedule};
 use crate::{ai, db, AppState, CmdResult};
@@ -13,7 +13,7 @@ const K_TIME: &str = "review_time";
 const K_ANCHOR: &str = "review_anchor";
 const K_PROMPTED: &str = "review_prompted";
 const K_SNOOZE: &str = "review_snooze_until";
-const K_MODEL: &str = "ai_model";
+const K_PROVIDER: &str = "ai_provider";
 const DT_FMT: &str = "%Y-%m-%d %H:%M";
 
 fn now() -> NaiveDateTime {
@@ -139,15 +139,84 @@ pub struct ReviewState {
 }
 
 #[derive(Serialize)]
-pub struct AiStatus {
+pub struct ProviderStatus {
+    id: &'static str,
+    name: &'static str,
     configured: bool,
     model: String,
+    base_url: String,
+    embed_model: String,
+    can_embed: bool,
+}
+
+#[derive(Serialize)]
+pub struct AiStatus {
+    /// 当前选用的服务是否已配置密钥
+    configured: bool,
+    provider: &'static str,
+    name: &'static str,
+    model: String,
+    can_embed: bool,
+    providers: Vec<ProviderStatus>,
+}
+
+// 每个服务的设置分开存，切换服务不会丢掉另一个的配置。Gemini 的模型名沿用旧键 ai_model。
+fn model_key(p: ai::Provider) -> String {
+    match p {
+        ai::Provider::Gemini => "ai_model".into(),
+        _ => format!("ai_model.{}", p.id()),
+    }
+}
+
+fn setting_or(conn: &rusqlite::Connection, key: &str, default: &str) -> String {
+    db::get_setting(conn, key).filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+fn current_provider(conn: &rusqlite::Connection) -> ai::Provider {
+    db::get_setting(conn, K_PROVIDER).and_then(|p| ai::Provider::parse(&p)).unwrap_or(ai::Provider::Gemini)
+}
+
+/// 某个服务的配置（不含密钥）。
+fn config_of(conn: &rusqlite::Connection, p: ai::Provider, key: String) -> ai::Config {
+    let (base_url, embed_model) = match p {
+        ai::Provider::OpenAi => (setting_or(conn, "ai_base_url.openai", ""), setting_or(conn, "ai_embed_model.openai", "")),
+        _ => (p.default_base_url().to_string(), String::new()),
+    };
+    ai::Config { provider: p, key, model: setting_or(conn, &model_key(p), p.default_model()), base_url, embed_model }
+}
+
+/// 当前服务的完整配置；没配置密钥时返回 None，所有流程走手动。
+pub fn ai_config(conn: &rusqlite::Connection) -> Option<ai::Config> {
+    let p = current_provider(conn);
+    let key = ai::load_key(p)?;
+    Some(config_of(conn, p, key))
 }
 
 fn ai_status_of(conn: &rusqlite::Connection) -> AiStatus {
+    let cur = current_provider(conn);
+    let providers: Vec<ProviderStatus> = ai::PROVIDERS
+        .iter()
+        .map(|&p| {
+            let c = config_of(conn, p, String::new());
+            ProviderStatus {
+                id: p.id(),
+                name: p.name(),
+                configured: ai::load_key(p).is_some(),
+                can_embed: c.can_embed(),
+                model: c.model,
+                base_url: c.base_url,
+                embed_model: c.embed_model,
+            }
+        })
+        .collect();
+    let me = providers.iter().find(|s| s.id == cur.id()).expect("provider listed");
     AiStatus {
-        configured: ai::load_key().is_some(),
-        model: db::get_setting(conn, K_MODEL).filter(|m| !m.is_empty()).unwrap_or_else(|| ai::DEFAULT_MODEL.into()),
+        configured: me.configured,
+        provider: cur.id(),
+        name: cur.name(),
+        model: me.model.clone(),
+        can_embed: me.can_embed,
+        providers,
     }
 }
 
@@ -349,28 +418,58 @@ pub fn ai_status(state: State<AppState>) -> AiStatus {
     ai_status_of(&state.db.lock().unwrap())
 }
 
-/// 先用一个极短请求验证，通过才保存。
+/// 先用一个极短请求验证，通过才保存，并切换为当前服务。密钥留空表示沿用已保存的。
 #[tauri::command]
-pub async fn ai_set_key(app: AppHandle, key: String, model: String) -> CmdResult<()> {
-    let model = if model.trim().is_empty() { ai::DEFAULT_MODEL.to_string() } else { model.trim().to_string() };
+pub async fn ai_set_key(
+    app: AppHandle,
+    provider: String,
+    key: String,
+    model: String,
+    base_url: Option<String>,
+    embed_model: Option<String>,
+) -> CmdResult<()> {
+    let p = ai::Provider::parse(&provider).ok_or("未知的 AI 服务")?;
     let key = key.trim().to_string();
-    let key = if key.is_empty() { ai::load_key().ok_or("请填写 API 密钥")? } else { key };
-    let (k, m) = (key.clone(), model.clone());
-    tauri::async_runtime::spawn_blocking(move || ai::test(&k, &m)).await.map_err(|e| e.to_string())??;
-    ai::save_key(&key)?;
-    db::set_setting(&app.state::<AppState>().db.lock().unwrap(), K_MODEL, &model)?;
+    let key = if key.is_empty() { ai::load_key(p).ok_or("请填写 API 密钥")? } else { key };
+    let model = model.trim();
+    let cfg = ai::Config {
+        provider: p,
+        key: key.clone(),
+        model: if model.is_empty() { p.default_model().to_string() } else { model.to_string() },
+        base_url: match p {
+            ai::Provider::OpenAi => base_url.unwrap_or_default().trim().to_string(),
+            _ => p.default_base_url().to_string(),
+        },
+        embed_model: match p {
+            ai::Provider::OpenAi => embed_model.unwrap_or_default().trim().to_string(),
+            _ => String::new(),
+        },
+    };
+    if p == ai::Provider::OpenAi && cfg.base_url.is_empty() {
+        return Err("请填写接口地址。".into());
+    }
+    let c2 = cfg.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::test(&c2)).await.map_err(|e| e.to_string())??;
+    ai::save_key(p, &key)?;
+    let state = app.state::<AppState>();
+    let conn = state.db.lock().unwrap();
+    db::set_setting(&conn, &model_key(p), &cfg.model)?;
+    if p == ai::Provider::OpenAi {
+        db::set_setting(&conn, "ai_base_url.openai", &cfg.base_url)?;
+        db::set_setting(&conn, "ai_embed_model.openai", &cfg.embed_model)?;
+    }
+    db::set_setting(&conn, K_PROVIDER, p.id())?;
     Ok(())
 }
 
+/// 删除某个服务的密钥。
 #[tauri::command]
-pub fn ai_clear_key() -> CmdResult<()> {
-    ai::delete_key()
+pub fn ai_clear_key(provider: String) -> CmdResult<()> {
+    ai::delete_key(ai::Provider::parse(&provider).ok_or("未知的 AI 服务")?)
 }
 
-fn ai_ctx(app: &AppHandle) -> CmdResult<(String, String)> {
-    let key = ai::load_key().ok_or("未配置 Gemini 密钥")?;
-    let model = ai_status_of(&app.state::<AppState>().db.lock().unwrap()).model;
-    Ok((key, model))
+fn ai_ctx(app: &AppHandle) -> CmdResult<ai::Config> {
+    ai_config(&app.state::<AppState>().db.lock().unwrap()).ok_or_else(|| "未配置 AI 服务".to_string())
 }
 
 fn load_notes(app: &AppHandle, ids: &[String]) -> CmdResult<Vec<db::Note>> {
@@ -380,12 +479,12 @@ fn load_notes(app: &AppHandle, ids: &[String]) -> CmdResult<Vec<db::Note>> {
 /// 返回与 ids 一一对应的建议标签。只给建议，不写库，由用户确认后保存。
 #[tauri::command]
 pub async fn ai_suggest_tags(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<Vec<String>>> {
-    let (key, model) = ai_ctx(&app)?;
+    let cfg = ai_ctx(&app)?;
     let notes = load_notes(&app, &ids)?;
     let existing = db::all_tags(&app.state::<AppState>().db.lock().unwrap())?;
     tauri::async_runtime::spawn_blocking(move || {
         let items: Vec<ai::Item> = notes.iter().map(|n| ai::Item { content: &n.content, note: &n.note }).collect();
-        ai::suggest_skill_tags(&key, &model, &items, &existing)
+        ai::suggest_skill_tags(&cfg, &items, &existing)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -393,12 +492,12 @@ pub async fn ai_suggest_tags(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<
 
 #[tauri::command]
 pub async fn ai_suggest_categories(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<String>> {
-    let (key, model) = ai_ctx(&app)?;
+    let cfg = ai_ctx(&app)?;
     let notes = load_notes(&app, &ids)?;
     let existing = db::all_knowledge_categories(&app.state::<AppState>().db.lock().unwrap())?;
     tauri::async_runtime::spawn_blocking(move || {
         let items: Vec<ai::Item> = notes.iter().map(|n| ai::Item { content: &n.content, note: &n.note }).collect();
-        ai::suggest_knowledge_categories(&key, &model, &items, &existing)
+        ai::suggest_knowledge_categories(&cfg, &items, &existing)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -406,7 +505,7 @@ pub async fn ai_suggest_categories(app: AppHandle, ids: Vec<String>) -> CmdResul
 
 #[tauri::command]
 pub async fn ai_summary(app: AppHandle) -> CmdResult<String> {
-    let (key, model) = ai_ctx(&app)?;
+    let cfg = ai_ctx(&app)?;
     let handled = {
         let state = app.state::<AppState>();
         let conn = state.db.lock().unwrap();
@@ -418,7 +517,7 @@ pub async fn ai_summary(app: AppHandle) -> CmdResult<String> {
         return Err("这次回顾还没有处理任何条目。".into());
     }
     let digest = ai::digest(&handled);
-    tauri::async_runtime::spawn_blocking(move || ai::weekly_summary(&key, &model, &digest))
+    tauri::async_runtime::spawn_blocking(move || ai::weekly_summary(&cfg, &digest))
         .await
         .map_err(|e| e.to_string())?
 }

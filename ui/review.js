@@ -1,6 +1,6 @@
 // 第二期：每周回顾、下周待办、回顾与 AI 设置。
 // 依赖 main.js 中的 invoke / esc / fmtTime / LABELS / main。
-// 原则：没有配置 Gemini 时，所有步骤都能手动完成，只是不显示“AI 建议”按钮。
+// 原则：没有配置 AI 服务时，所有步骤都能手动完成，只是不显示“AI 建议”按钮。
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const rv = { step: "inspiration", state: null, review: null, items: [], tags: [], cats: [], busy: false };
@@ -56,7 +56,7 @@ async function renderReview() {
         </div>
         ${st.due && !st.completed ? `<button id="snooze">1 小时后再提醒</button>` : ""}
       </div>
-      ${st.ai.configured ? "" : `<div class="rv-note">未配置 AI（可选）。所有步骤都可以手动完成；想要标签和分类建议，可在设置里填写 Gemini 密钥。</div>`}
+      ${st.ai.configured ? "" : `<div class="rv-note">未配置 AI（可选）。所有步骤都可以手动完成；想要标签和分类建议，可在设置里填写 AI 服务（Gemini / DeepSeek 等）的密钥。</div>`}
       <div class="rv-tabs" id="rv-tabs"></div>
       <div id="rv-body"></div>
       <div id="rv-history"></div>
@@ -232,7 +232,7 @@ function renderClassify(body, cat) {
     const ids = cards.map((c) => c.dataset.id);
     btn.disabled = true;
     msg.className = "msg";
-    msg.textContent = "Gemini 思考中…";
+    msg.textContent = `${rv.state.ai.name} 思考中…`;
     try {
       const out = await invoke(isSkill ? "ai_suggest_tags" : "ai_suggest_categories", { ids });
       let filled = 0;
@@ -279,7 +279,7 @@ async function renderFinish(body) {
     if (ta.value.trim()) { msg.className = "msg"; msg.textContent = "小结框里已有内容。清空后再点，避免覆盖你写的。"; return; }
     e.target.disabled = true;
     msg.className = "msg";
-    msg.textContent = "Gemini 生成中…";
+    msg.textContent = `${rv.state.ai.name} 生成中…`;
     try {
       ta.value = await invoke("ai_summary");
       msg.textContent = "已生成，可以修改。";
@@ -368,7 +368,7 @@ async function renderTodos() {
   });
 }
 
-// ---------- 设置：回顾时间、Gemini ----------
+// ---------- 设置：回顾时间、AI 服务 ----------
 
 async function renderSettingsExtra(el) {
   let st;
@@ -389,24 +389,7 @@ async function renderSettingsExtra(el) {
       </div>
       <p class="muted">到点会弹出通知并打开回顾页。电脑关着的话，下次开机时补提醒。</p>
     </section>
-    <section>
-      <h2>AI 助手（可选）</h2>
-      <p>${st.ai.configured ? `已配置，模型：<code>${esc(st.ai.model)}</code>` : "未配置。不配置也能完整使用，只是没有标签、分类和小结的建议。"}</p>
-      <div class="edit-row">
-        <input id="ai-key" type="password" placeholder="${st.ai.configured ? "已保存（留空则不修改）" : "Google AI Studio 的 API 密钥"}" style="flex:1" autocomplete="off" />
-        <input id="ai-model" placeholder="模型" value="${esc(st.ai.model)}" style="width:190px" />
-      </div>
-      <div class="edit-row">
-        <button class="primary" id="ai-save">测试并保存</button>
-        ${st.ai.configured ? `<button class="danger" id="ai-clear">删除密钥</button>` : ""}
-        <span class="msg" id="ai-msg2" style="flex:1"></span>
-      </div>
-      <ul class="tips">
-        <li>密钥在 aistudio.google.com 的 “Get API key” 里创建。保存在 Windows 凭据管理器，不写入数据文件。</li>
-        <li>点 AI 建议时，相关笔记内容会发送给 Google Gemini。介意的话不要配置。</li>
-        <li>模型名默认 <code>gemini-flash-latest</code>，提示找不到模型时可换成 AI Studio 里列出的其他 Flash 模型。</li>
-      </ul>
-    </section>`;
+    <section id="ai-section"></section>`;
 
   document.getElementById("rv-save").addEventListener("click", async () => {
     const m = document.getElementById("rv-msg");
@@ -420,14 +403,95 @@ async function renderSettingsExtra(el) {
       m.textContent = String(e);
     }
   });
+  renderAiSection(document.getElementById("ai-section"), st.ai);
+}
+
+const AI_HELP = {
+  gemini: {
+    keyHint: "Google AI Studio 的 API 密钥",
+    tips: [
+      "密钥在 aistudio.google.com 的 “Get API key” 里创建。",
+      "模型名默认 <code>gemini-flash-latest</code>，提示找不到模型时可换成 AI Studio 里列出的其他 Flash 模型。",
+      "支持语义检索：找技能时按意思匹配，不只看字面。",
+    ],
+  },
+  deepseek: {
+    keyHint: "DeepSeek 开放平台的 API 密钥（sk- 开头）",
+    tips: [
+      "密钥在 platform.deepseek.com 的 “API keys” 里创建，需要先充值。",
+      "模型名默认 <code>deepseek-chat</code>。",
+      "DeepSeek 没有向量接口，找技能只能用关键词检索（按字面和标签匹配）。标签、分类、小结建议都能用。",
+    ],
+  },
+  openai: {
+    keyHint: "该服务的 API 密钥",
+    tips: [
+      "适用于兼容 OpenAI 接口的服务。例如阿里云百炼：接口地址 <code>https://dashscope.aliyuncs.com/compatible-mode/v1</code>，模型 <code>qwen-plus</code>，向量模型 <code>text-embedding-v4</code>。",
+      "接口地址填到 <code>/v1</code> 这一级即可，不用带 <code>/chat/completions</code>。",
+      "向量模型可留空；填了才能在找技能时按意思匹配，否则用关键词检索。",
+    ],
+  },
+};
+
+function renderAiSection(sec, ai, pick) {
+  const id = pick || ai.provider;
+  const p = ai.providers.find((x) => x.id === id);
+  const help = AI_HELP[id];
+  const isCurrent = id === ai.provider;
+  let status;
+  if (isCurrent && ai.configured) status = `正在使用：<b>${esc(p.name)}</b>，模型 <code>${esc(p.model)}</code>。${p.can_embed ? "找技能用语义检索。" : "找技能用关键词检索。"}`;
+  else if (!isCurrent && p.configured) status = `${esc(p.name)} 已保存过密钥。点“测试并使用”切换到它。`;
+  else status = ai.configured ? `当前使用的是 ${esc(ai.name)}。在这里配置好后会切换过来。` : "未配置。不配置也能完整使用，只是没有标签、分类和小结的建议。";
+  sec.innerHTML = `
+    <h2>AI 助手（可选）</h2>
+    <div class="edit-row">
+      <select id="ai-provider" style="min-width:220px">
+        <option value="gemini">Gemini（Google）</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="openai">其他 OpenAI 兼容服务</option>
+      </select>
+      <span class="muted" style="flex:1">${status}</span>
+    </div>
+    ${id === "openai" ? `
+    <div class="edit-row">
+      <input id="ai-base" placeholder="接口地址，如 https://dashscope.aliyuncs.com/compatible-mode/v1" value="${esc(p.base_url)}" style="flex:1" />
+    </div>` : ""}
+    <div class="edit-row">
+      <input id="ai-key" type="password" placeholder="${p.configured ? "已保存（留空则不修改）" : help.keyHint}" style="flex:1" autocomplete="off" />
+      <input id="ai-model" placeholder="模型" value="${esc(p.model)}" style="width:170px" />
+      ${id === "openai" ? `<input id="ai-embed" placeholder="向量模型（可选）" value="${esc(p.embed_model)}" style="width:170px" />` : ""}
+    </div>
+    <div class="edit-row">
+      <button class="primary" id="ai-save">${isCurrent && ai.configured ? "测试并保存" : "测试并使用"}</button>
+      ${p.configured ? `<button class="danger" id="ai-clear">删除密钥</button>` : ""}
+      <span class="msg" id="ai-msg2" style="flex:1"></span>
+    </div>
+    <ul class="tips">
+      ${help.tips.map((t) => `<li>${t}</li>`).join("")}
+      <li>密钥保存在 Windows 凭据管理器，不写入数据文件，也不会进备份。</li>
+      <li>点 AI 建议或找技能时，相关笔记内容会发送给所选的 AI 服务。介意的话不要配置。</li>
+    </ul>`;
+  const sel = document.getElementById("ai-provider");
+  sel.value = id;
+  sel.addEventListener("change", () => renderAiSection(sec, ai, sel.value));
   document.getElementById("ai-save").addEventListener("click", async (e) => {
     const m = document.getElementById("ai-msg2");
     e.target.disabled = true;
     m.className = "msg";
     m.textContent = "正在测试连接…";
     try {
-      await invoke("ai_set_key", { key: document.getElementById("ai-key").value, model: document.getElementById("ai-model").value });
-      renderSettingsExtra(el);
+      await invoke("ai_set_key", {
+        provider: id,
+        key: document.getElementById("ai-key").value,
+        model: document.getElementById("ai-model").value,
+        baseUrl: document.getElementById("ai-base")?.value ?? null,
+        embedModel: document.getElementById("ai-embed")?.value ?? null,
+      });
+      const st = await invoke("get_review_state");
+      renderAiSection(sec, st.ai);
+      const m2 = document.getElementById("ai-msg2");
+      m2.className = "msg ok";
+      m2.textContent = "连接成功，已保存。";
     } catch (err) {
       m.className = "msg err";
       m.textContent = String(err);
@@ -435,8 +499,11 @@ async function renderSettingsExtra(el) {
     }
   });
   document.getElementById("ai-clear")?.addEventListener("click", async () => {
-    try { await invoke("ai_clear_key"); renderSettingsExtra(el); }
-    catch (err) { document.getElementById("ai-msg2").textContent = String(err); }
+    try {
+      await invoke("ai_clear_key", { provider: id });
+      const st = await invoke("get_review_state");
+      renderAiSection(sec, st.ai, id);
+    } catch (err) { document.getElementById("ai-msg2").textContent = String(err); }
   });
 }
 

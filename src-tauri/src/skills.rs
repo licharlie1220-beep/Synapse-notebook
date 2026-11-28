@@ -1,6 +1,6 @@
 //! 第三期命令：技能检索。
 
-use crate::{ai, db, search, AppState, CmdResult};
+use crate::{ai, db, review, search, AppState, CmdResult};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -21,8 +21,10 @@ pub struct SkillHit {
 
 #[derive(Serialize)]
 pub struct SearchResult {
-    /// "semantic"（Gemini 向量）或 "keyword"（本地关键词）
+    /// "semantic"（AI 向量）或 "keyword"（本地关键词）
     mode: String,
+    /// 当前 AI 服务名；没配置时为空
+    provider: Option<String>,
     /// AI 检索失败、退回关键词时的原因
     warning: Option<String>,
     hits: Vec<SkillHit>,
@@ -42,22 +44,23 @@ fn keyword_hits(rows: &[db::SkillRow], query: &str) -> Vec<SkillHit> {
     hits
 }
 
-fn semantic_hits(app: &AppHandle, key: &str, query: &str) -> CmdResult<Vec<SkillHit>> {
+fn semantic_hits(app: &AppHandle, cfg: &ai::Config, query: &str) -> CmdResult<Vec<SkillHit>> {
     let state = app.state::<AppState>();
     let rows = db::skills_for_search(&state.db.lock().unwrap())?;
     // 先把缺失或过期的向量补上（只算一次，之后存在本地）
-    let stale: Vec<&db::SkillRow> = rows.iter().filter(|r| r.needs_embedding(ai::EMBED_MODEL)).collect();
+    let embed_id = cfg.embed_id();
+    let stale: Vec<&db::SkillRow> = rows.iter().filter(|r| r.needs_embedding(&embed_id)).collect();
     let mut fresh: std::collections::HashMap<String, Vec<f32>> = Default::default();
     if !stale.is_empty() {
         let texts: Vec<String> = stale.iter().map(|r| r.embed_text()).collect();
-        let vecs = ai::embed(key, &texts, false)?;
+        let vecs = ai::embed(cfg, &texts, false)?;
         let conn = state.db.lock().unwrap();
         for (r, v) in stale.iter().zip(vecs) {
-            db::set_embedding(&conn, &r.note.id, &search::vec_to_blob(&v), ai::EMBED_MODEL)?;
+            db::set_embedding(&conn, &r.note.id, &search::vec_to_blob(&v), &embed_id)?;
             fresh.insert(r.note.id.clone(), v);
         }
     }
-    let q = ai::embed(key, &[query.to_string()], true)?.pop().unwrap_or_default();
+    let q = ai::embed(cfg, &[query.to_string()], true)?.pop().unwrap_or_default();
     let mut hits: Vec<SkillHit> = rows
         .iter()
         .map(|r| {
@@ -86,23 +89,23 @@ pub async fn search_skills(app: AppHandle, query: String) -> CmdResult<SearchRes
         return Err("先描述一下你要做的任务。".into());
     }
     blocking(move || {
-        let rows = db::skills_for_search(&app.state::<AppState>().db.lock().unwrap())?;
+        let (rows, cfg) = {
+            let state = app.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            (db::skills_for_search(&conn)?, review::ai_config(&conn))
+        };
+        let provider = cfg.as_ref().map(|c| c.provider.name().to_string());
+        let keyword = |warning| SearchResult { mode: "keyword".into(), provider: provider.clone(), warning, hits: keyword_hits(&rows, &query) };
         if rows.is_empty() {
-            return Ok(SearchResult { mode: "keyword".into(), warning: None, hits: vec![] });
+            return Ok(keyword(None));
         }
-        if let Some(key) = ai::load_key() {
-            match semantic_hits(&app, &key, &query) {
-                Ok(hits) => return Ok(SearchResult { mode: "semantic".into(), warning: None, hits }),
-                Err(e) => {
-                    return Ok(SearchResult {
-                        mode: "keyword".into(),
-                        warning: Some(format!("AI 检索失败，已改用关键词：{e}")),
-                        hits: keyword_hits(&rows, &query),
-                    })
-                }
-            }
+        match cfg.filter(|c| c.can_embed()) {
+            Some(cfg) => match semantic_hits(&app, &cfg, &query) {
+                Ok(hits) => Ok(SearchResult { mode: "semantic".into(), provider: provider.clone(), warning: None, hits }),
+                Err(e) => Ok(keyword(Some(format!("AI 检索失败，已改用关键词：{e}")))),
+            },
+            None => Ok(keyword(None)),
         }
-        Ok(SearchResult { mode: "keyword".into(), warning: None, hits: keyword_hits(&rows, &query) })
     })
     .await
 }

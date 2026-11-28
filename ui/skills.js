@@ -55,7 +55,7 @@ function renderSkillResults() {
   const r = sk.result;
   if (!out || !r) return;
   mode.className = r.warning ? "msg err" : "muted";
-  mode.textContent = r.warning || (r.mode === "semantic" ? "语义检索（Gemini）" : "关键词检索（未配置 AI，按字面和标签匹配）");
+  mode.textContent = r.warning || (r.mode === "semantic" ? `语义检索（${r.provider}）` : r.provider ? `关键词检索（${r.provider} 不支持语义检索，按字面和标签匹配）` : "关键词检索（未配置 AI，按字面和标签匹配）");
   if (!r.hits.length) {
     out.innerHTML = `<div class="empty">没有找到相关技能。<br/>可以换个说法，或在每周回顾时给技能多打几个标签。</div>`;
     return;

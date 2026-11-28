@@ -1,34 +1,120 @@
-//! 可选的 Gemini 接入（Google AI Studio 密钥）。
+//! 可选的 AI 接入：Gemini（Google AI Studio）、DeepSeek，或任意 OpenAI 兼容接口。
 //!
 //! 没有密钥时，这里的函数都不会被调用，所有流程手动完成。
-//! 密钥保存在 Windows 凭据管理器，不写入数据库或文件。
+//! 密钥保存在 Windows 凭据管理器（每个服务一条），不写入数据库或文件。
 
 use serde_json::{json, Value};
 use std::time::Duration;
 
 const KEYRING_SERVICE: &str = "synapse-notebook";
-const KEYRING_USER: &str = "gemini-api-key";
 pub const DEFAULT_MODEL: &str = "gemini-flash-latest";
 pub const EMBED_MODEL: &str = "gemini-embedding-001";
 const EMBED_DIM: u32 = 768;
 const MAX_ITEM_CHARS: usize = 1500;
 
+// ---------- 服务 ----------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provider {
+    Gemini,
+    DeepSeek,
+    OpenAi,
+}
+
+pub const PROVIDERS: [Provider; 3] = [Provider::Gemini, Provider::DeepSeek, Provider::OpenAi];
+
+impl Provider {
+    pub fn parse(s: &str) -> Option<Provider> {
+        match s {
+            "gemini" => Some(Provider::Gemini),
+            "deepseek" => Some(Provider::DeepSeek),
+            "openai" => Some(Provider::OpenAi),
+            _ => None,
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::Gemini => "gemini",
+            Provider::DeepSeek => "deepseek",
+            Provider::OpenAi => "openai",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Gemini => "Gemini",
+            Provider::DeepSeek => "DeepSeek",
+            Provider::OpenAi => "AI 服务",
+        }
+    }
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Provider::Gemini => DEFAULT_MODEL,
+            Provider::DeepSeek => "deepseek-chat",
+            Provider::OpenAi => "",
+        }
+    }
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            Provider::DeepSeek => "https://api.deepseek.com",
+            _ => "",
+        }
+    }
+    fn keyring_user(self) -> &'static str {
+        // Gemini 沿用旧的条目名，升级后不用重新填密钥
+        match self {
+            Provider::Gemini => "gemini-api-key",
+            Provider::DeepSeek => "deepseek-api-key",
+            Provider::OpenAi => "openai-compatible-api-key",
+        }
+    }
+}
+
+/// 一次调用所需的全部配置。
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub provider: Provider,
+    pub key: String,
+    pub model: String,
+    /// OpenAI 兼容接口的地址（DeepSeek 用固定值，Gemini 不用）
+    pub base_url: String,
+    /// OpenAI 兼容接口的向量模型；空表示不支持语义检索
+    pub embed_model: String,
+}
+
+impl Config {
+    /// 是否能做语义检索。DeepSeek 没有向量接口。
+    pub fn can_embed(&self) -> bool {
+        match self.provider {
+            Provider::Gemini => true,
+            Provider::DeepSeek => false,
+            Provider::OpenAi => !self.embed_model.trim().is_empty(),
+        }
+    }
+    /// 存进数据库的向量模型标识；换了服务或模型，旧向量会自动重算。
+    pub fn embed_id(&self) -> String {
+        match self.provider {
+            Provider::Gemini => EMBED_MODEL.to_string(),
+            _ => format!("{}|{}|{}", self.provider.id(), self.base_url.trim_end_matches('/'), self.embed_model.trim()),
+        }
+    }
+}
+
 // ---------- 密钥 ----------
 
-fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("无法访问凭据管理器：{e}"))
+fn entry(p: Provider) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, p.keyring_user()).map_err(|e| format!("无法访问凭据管理器：{e}"))
 }
 
-pub fn load_key() -> Option<String> {
-    entry().ok()?.get_password().ok().filter(|k| !k.trim().is_empty())
+pub fn load_key(p: Provider) -> Option<String> {
+    entry(p).ok()?.get_password().ok().filter(|k| !k.trim().is_empty())
 }
 
-pub fn save_key(key: &str) -> Result<(), String> {
-    entry()?.set_password(key.trim()).map_err(|e| format!("保存密钥失败：{e}"))
+pub fn save_key(p: Provider, key: &str) -> Result<(), String> {
+    entry(p)?.set_password(key.trim()).map_err(|e| format!("保存密钥失败：{e}"))
 }
 
-pub fn delete_key() -> Result<(), String> {
-    match entry()?.delete_credential() {
+pub fn delete_key(p: Provider) -> Result<(), String> {
+    match entry(p)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!("删除密钥失败：{e}")),
     }
@@ -44,42 +130,100 @@ pub(crate) fn agent() -> Result<ureq::Agent, String> {
         .build())
 }
 
-fn post(key: &str, model: &str, method: &str, body: Value) -> Result<Value, String> {
-    let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}");
-    match agent()?.post(&url).set("x-goog-api-key", key).send_json(body) {
-        Ok(r) => r.into_json().map_err(|e| format!("Gemini 返回无法解析：{e}")),
-        Err(ureq::Error::Status(code, r)) => {
-            let detail: Value = r.into_json().unwrap_or(Value::Null);
-            let msg = detail["error"]["message"].as_str().unwrap_or("").to_string();
-            Err(match code {
-                400 if msg.contains("API key") => "API 密钥无效，请在设置里检查。".into(),
-                401 | 403 => format!("密钥没有权限（{code}）：{msg}"),
-                404 => format!("找不到模型 {model}，请在设置里换一个模型名。"),
-                429 => "请求太频繁或额度用完，请稍后再试。".into(),
-                _ => format!("Gemini 返回错误 {code}：{msg}"),
-            })
-        }
-        Err(e) => Err(format!("连不上 Gemini：{e}")),
+fn http_error(name: &str, model: &str, code: u16, msg: &str) -> String {
+    let m = msg.to_lowercase();
+    match code {
+        400 if m.contains("api key") => "API 密钥无效，请在设置里检查。".into(),
+        401 => "API 密钥无效，请在设置里检查。".into(),
+        402 => format!("{name} 账户余额不足（402）。"),
+        403 => format!("密钥没有权限（403）：{msg}"),
+        404 => format!("找不到模型 {model} 或接口地址不对，请在设置里检查。"),
+        429 => "请求太频繁或额度用完，请稍后再试。".into(),
+        _ => format!("{name} 返回错误 {code}：{msg}"),
     }
 }
 
-fn call(key: &str, model: &str, prompt: &str, schema: Option<Value>) -> Result<String, String> {
-    let mut gen = json!({ "temperature": 0.3 });
-    if let Some(s) = schema {
-        gen["responseMimeType"] = json!("application/json");
-        gen["responseSchema"] = s;
+fn send(cfg: &Config, url: &str, model: &str, body: Value) -> Result<Value, String> {
+    let name = cfg.provider.name();
+    let req = agent()?.post(url);
+    let req = match cfg.provider {
+        Provider::Gemini => req.set("x-goog-api-key", &cfg.key),
+        _ => req.set("Authorization", &format!("Bearer {}", cfg.key)),
+    };
+    match req.send_json(body) {
+        Ok(r) => r.into_json().map_err(|e| format!("{name} 返回无法解析：{e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            let detail: Value = r.into_json().unwrap_or(Value::Null);
+            let msg = detail["error"]["message"].as_str().or(detail["message"].as_str()).unwrap_or("").to_string();
+            Err(http_error(name, model, code, &msg))
+        }
+        Err(e) => Err(format!("连不上 {name}：{e}")),
     }
-    let body = json!({
-        "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
-        "generationConfig": gen,
-    });
-    let value = post(key, model, "generateContent", body)?;
-    let parts = value["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
-    let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
-    if text.trim().is_empty() {
-        let reason = value["candidates"][0]["finishReason"].as_str().unwrap_or("未知");
-        return Err(format!("Gemini 没有返回内容（{reason}）。"));
+}
+
+fn gemini_url(model: &str, method: &str) -> String {
+    format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}")
+}
+
+/// OpenAI 兼容接口地址：去掉末尾的 / 和用户误填的 /chat/completions。
+fn openai_url(base: &str, path: &str) -> Result<String, String> {
+    let b = base.trim().trim_end_matches('/');
+    let b = b.strip_suffix("/chat/completions").unwrap_or(b).trim_end_matches('/');
+    if !(b.starts_with("https://") || b.starts_with("http://")) {
+        return Err("接口地址要以 https:// 开头，请在设置里检查。".into());
     }
+    Ok(format!("{b}/{path}"))
+}
+
+/// 生成文本。json_shape 不为空时要求返回 JSON：Gemini 用 responseSchema，
+/// OpenAI 兼容接口用 JSON 模式并把格式写进提示词（JSON 模式要求顶层是对象）。
+fn call(cfg: &Config, prompt: &str, schema: Option<Value>, json_shape: &str) -> Result<String, String> {
+    let name = cfg.provider.name();
+    let text = match cfg.provider {
+        Provider::Gemini => {
+            let mut gen = json!({ "temperature": 0.3 });
+            if let Some(s) = schema {
+                gen["responseMimeType"] = json!("application/json");
+                gen["responseSchema"] = s;
+            }
+            let body = json!({
+                "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+                "generationConfig": gen,
+            });
+            let value = send(cfg, &gemini_url(&cfg.model, "generateContent"), &cfg.model, body)?;
+            let parts = value["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
+            let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            if text.trim().is_empty() {
+                let reason = value["candidates"][0]["finishReason"].as_str().unwrap_or("未知");
+                return Err(format!("{name} 没有返回内容（{reason}）。"));
+            }
+            text
+        }
+        Provider::DeepSeek | Provider::OpenAi => {
+            let want_json = schema.is_some();
+            let prompt = if want_json {
+                format!("{prompt}\n\n只输出 JSON，不要其他文字。格式：{json_shape}")
+            } else {
+                prompt.to_string()
+            };
+            let mut body = json!({
+                "model": cfg.model,
+                "messages": [{ "role": "user", "content": prompt }],
+                "temperature": 0.3,
+                "stream": false,
+            });
+            if want_json {
+                body["response_format"] = json!({ "type": "json_object" });
+            }
+            let value = send(cfg, &openai_url(&cfg.base_url, "chat/completions")?, &cfg.model, body)?;
+            let text = value["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+            if text.trim().is_empty() {
+                let reason = value["choices"][0]["finish_reason"].as_str().unwrap_or("未知");
+                return Err(format!("{name} 没有返回内容（{reason}）。"));
+            }
+            text
+        }
+    };
     Ok(text)
 }
 
@@ -104,10 +248,23 @@ fn items_block(items: &[Item]) -> String {
         .join("\n\n")
 }
 
+/// 去掉模型偶尔加上的 ```json 代码块标记。
+fn strip_fence(text: &str) -> &str {
+    let t = text.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
+    t.strip_suffix("```").unwrap_or(t).trim()
+}
+
+/// 接受数组，或 {"items": [...]} 这样包一层的对象。
 fn parse_indexed(text: &str, n: usize, field: &str) -> Result<Vec<Value>, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("Gemini 返回格式不对：{e}"))?;
+    let v: Value = serde_json::from_str(strip_fence(text)).map_err(|e| format!("AI 返回格式不对：{e}"))?;
+    let rows = match &v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => o.values().find_map(|x| x.as_array().cloned()).unwrap_or_default(),
+        _ => vec![],
+    };
     let mut out = vec![Value::Null; n];
-    for row in v.as_array().cloned().unwrap_or_default() {
+    for row in rows {
         if let Some(i) = row["i"].as_u64().map(|i| i as usize).filter(|i| *i < n) {
             out[i] = row[field].clone();
         }
@@ -116,7 +273,7 @@ fn parse_indexed(text: &str, n: usize, field: &str) -> Result<Vec<Value>, String
 }
 
 /// 技能：每条给 1–3 个“服务于什么任务/主题”的标签，优先复用已有标签。
-pub fn suggest_skill_tags(key: &str, model: &str, items: &[Item], existing: &[String]) -> Result<Vec<Vec<String>>, String> {
+pub fn suggest_skill_tags(cfg: &Config, items: &[Item], existing: &[String]) -> Result<Vec<Vec<String>>, String> {
     let prompt = format!(
         "你在帮用户整理收集到的“技能”笔记，便于以后开始某个任务时检索出相关技能。\n\
          为每条笔记给出 1 到 3 个简短的中文标签，说明它能用在什么任务或主题上（例如“前端开发”“写周报”“数据分析”）。\n\
@@ -136,7 +293,7 @@ pub fn suggest_skill_tags(key: &str, model: &str, items: &[Item], existing: &[St
             "required": ["i", "tags"]
         }
     });
-    let text = call(key, model, &prompt, Some(schema))?;
+    let text = call(cfg, &prompt, Some(schema), r#"{"items":[{"i":0,"tags":["标签1","标签2"]}]}"#)?;
     Ok(parse_indexed(&text, items.len(), "tags")?
         .into_iter()
         .map(|v| {
@@ -148,7 +305,7 @@ pub fn suggest_skill_tags(key: &str, model: &str, items: &[Item], existing: &[St
 }
 
 /// 知识：每条一个分类，优先复用已有分类。
-pub fn suggest_knowledge_categories(key: &str, model: &str, items: &[Item], existing: &[String]) -> Result<Vec<String>, String> {
+pub fn suggest_knowledge_categories(cfg: &Config, items: &[Item], existing: &[String]) -> Result<Vec<String>, String> {
     let prompt = format!(
         "你在帮用户把收集到的“知识”笔记归档到分类文件夹里。\n\
          为每条笔记选一个分类。优先从已有分类里选；都不合适时新建一个概括性的中文分类名（2 到 6 个字），\n\
@@ -165,7 +322,7 @@ pub fn suggest_knowledge_categories(key: &str, model: &str, items: &[Item], exis
             "required": ["i", "category"]
         }
     });
-    let text = call(key, model, &prompt, Some(schema))?;
+    let text = call(cfg, &prompt, Some(schema), r#"{"items":[{"i":0,"category":"分类名"}]}"#)?;
     Ok(parse_indexed(&text, items.len(), "category")?
         .into_iter()
         .map(|v| v.as_str().unwrap_or("").trim().to_string())
@@ -173,45 +330,77 @@ pub fn suggest_knowledge_categories(key: &str, model: &str, items: &[Item], exis
 }
 
 /// 本周小结：纯文本。
-pub fn weekly_summary(key: &str, model: &str, digest: &str) -> Result<String, String> {
+pub fn weekly_summary(cfg: &Config, digest: &str) -> Result<String, String> {
     let prompt = format!(
         "下面是用户这一周用划词工具收集并回顾的内容。请用中文写一段 150 字以内的周小结：\n\
          这周主要关注了什么、学到了哪些技能和知识、下周打算做什么。语气平实，不要客套，不要使用 Markdown 标题。\n\n{digest}"
     );
-    call(key, model, &prompt, None).map(|t| t.trim().to_string())
+    call(cfg, &prompt, None, "").map(|t| t.trim().to_string())
 }
 
-/// 计算向量。query = true 用于检索语句，false 用于被检索的技能。每批最多 100 条。
-pub fn embed(key: &str, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
-    let task = if query { "RETRIEVAL_QUERY" } else { "RETRIEVAL_DOCUMENT" };
+/// 计算向量。query = true 用于检索语句，false 用于被检索的技能。
+pub fn embed(cfg: &Config, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
+    let name = cfg.provider.name();
     let mut out = Vec::with_capacity(texts.len());
-    for chunk in texts.chunks(100) {
-        let requests: Vec<Value> = chunk
-            .iter()
-            .map(|t| json!({
-                "model": format!("models/{EMBED_MODEL}"),
-                "content": { "parts": [{ "text": truncate(t) }] },
-                "taskType": task,
-                "outputDimensionality": EMBED_DIM,
-            }))
-            .collect();
-        let v = post(key, EMBED_MODEL, "batchEmbedContents", json!({ "requests": requests }))?;
-        let embs = v["embeddings"].as_array().cloned().unwrap_or_default();
-        if embs.len() != chunk.len() {
-            return Err("Gemini 返回的向量数量不对".into());
+    match cfg.provider {
+        Provider::DeepSeek => return Err("DeepSeek 不提供向量接口，只能用关键词检索。".into()),
+        Provider::Gemini => {
+            let task = if query { "RETRIEVAL_QUERY" } else { "RETRIEVAL_DOCUMENT" };
+            for chunk in texts.chunks(100) {
+                let requests: Vec<Value> = chunk
+                    .iter()
+                    .map(|t| json!({
+                        "model": format!("models/{EMBED_MODEL}"),
+                        "content": { "parts": [{ "text": truncate(t) }] },
+                        "taskType": task,
+                        "outputDimensionality": EMBED_DIM,
+                    }))
+                    .collect();
+                let v = send(cfg, &gemini_url(EMBED_MODEL, "batchEmbedContents"), EMBED_MODEL, json!({ "requests": requests }))?;
+                let embs = v["embeddings"].as_array().cloned().unwrap_or_default();
+                if embs.len() != chunk.len() {
+                    return Err(format!("{name} 返回的向量数量不对"));
+                }
+                for e in embs {
+                    out.push(floats(&e["values"]));
+                }
+            }
         }
-        for e in embs {
-            out.push(
-                e["values"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default(),
-            );
+        Provider::OpenAi => {
+            let model = cfg.embed_model.trim();
+            let url = openai_url(&cfg.base_url, "embeddings")?;
+            // 不少国内服务每批最多 10 条
+            for chunk in texts.chunks(10) {
+                let input: Vec<String> = chunk.iter().map(|t| truncate(t)).collect();
+                let v = send(cfg, &url, model, json!({ "model": model, "input": input }))?;
+                let mut data = v["data"].as_array().cloned().unwrap_or_default();
+                if data.len() != chunk.len() {
+                    return Err(format!("{name} 返回的向量数量不对"));
+                }
+                data.sort_by_key(|d| d["index"].as_u64().unwrap_or(0));
+                for d in data {
+                    out.push(floats(&d["embedding"]));
+                }
+            }
         }
     }
     Ok(out)
 }
 
-/// 用一个极短的请求验证密钥和模型名是否可用。
-pub fn test(key: &str, model: &str) -> Result<(), String> {
-    call(key, model, "回复“好”。", None).map(|_| ())
+fn floats(v: &Value) -> Vec<f32> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default()
+}
+
+/// 用极短的请求验证密钥、模型名和地址是否可用；配置了向量模型的话一并验证。
+pub fn test(cfg: &Config) -> Result<(), String> {
+    if cfg.model.trim().is_empty() {
+        return Err("请填写模型名。".into());
+    }
+    call(cfg, "回复“好”。", None, "")?;
+    if cfg.provider == Provider::OpenAi && cfg.can_embed() {
+        embed(cfg, &["测试".to_string()], true).map_err(|e| format!("对话模型可用，但向量模型不可用：{e}"))?;
+    }
+    Ok(())
 }
 
 pub fn digest(items: &[(String, String, String)]) -> String {
@@ -236,6 +425,35 @@ mod tests {
         assert!(out[0].is_null());
         assert_eq!(out[1], json!("数据库"));
         assert!(parse_indexed("not json", 1, "x").is_err());
+    }
+
+    #[test]
+    fn parse_indexed_accepts_wrapped_object_and_fences() {
+        let out = parse_indexed("```json\n{\"items\":[{\"i\":0,\"tags\":[\"a\"]}]}\n```", 1, "tags").unwrap();
+        assert_eq!(out[0], json!(["a"]));
+    }
+
+    #[test]
+    fn openai_url_normalizes() {
+        assert_eq!(openai_url("https://api.deepseek.com/", "chat/completions").unwrap(), "https://api.deepseek.com/chat/completions");
+        assert_eq!(
+            openai_url("https://x.com/v1/chat/completions", "embeddings").unwrap(),
+            "https://x.com/v1/embeddings"
+        );
+        assert!(openai_url("api.x.com", "embeddings").is_err());
+    }
+
+    #[test]
+    fn embed_capability() {
+        let mut c = Config { provider: Provider::DeepSeek, key: "k".into(), model: "m".into(), base_url: "".into(), embed_model: "e".into() };
+        assert!(!c.can_embed());
+        c.provider = Provider::OpenAi;
+        assert!(c.can_embed());
+        c.embed_model = " ".into();
+        assert!(!c.can_embed());
+        c.provider = Provider::Gemini;
+        assert!(c.can_embed());
+        assert_eq!(c.embed_id(), EMBED_MODEL);
     }
 
     #[test]
