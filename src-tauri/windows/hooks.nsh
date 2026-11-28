@@ -28,6 +28,15 @@
   SetRebootFlag false
 !macroend
 
+; 覆盖 Tauri 自带的“程序是否在运行”检查。
+; 自带检查用 Restart Manager 查“谁在使用这个 exe”，资源管理器读取图标后也会被算进去，
+; 于是弹出“正在运行，点击确定以终止”，终止失败后中止卸载（任务管理器里其实看不到本程序）。
+; 这里改为只按进程名结束本程序自身，不再管其他进程。
+!macroundef CheckIfAppIsRunning
+!macro CheckIfAppIsRunning executablePath productName
+  !insertmacro SYNAPSE_KILL_RUNNING
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro SYNAPSE_KILL_RUNNING
   !insertmacro SYNAPSE_MOVE_EXE_ASIDE
