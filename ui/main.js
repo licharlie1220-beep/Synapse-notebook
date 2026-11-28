@@ -193,6 +193,13 @@ function hotkeyFromEvent(e) {
   return [...mods, e.code].join("+");
 }
 
+const THEME_OPTIONS = [
+  ["auto", "跟随系统", "linear-gradient(90deg, #e9e6e1 50%, #1c1f24 50%)"],
+  ["mist", "雾霭", "linear-gradient(135deg, #f3f1ed, #c9d3dd 60%, #d9c9bd)"],
+  ["night", "夜航", "linear-gradient(135deg, #1c1f24, #2c3a40 60%, #3a3346)"],
+  ["celadon", "青瓷", "linear-gradient(90deg, #2e3437 30%, #f1efea 30%, #f1efea 80%, #5f8f8b 80%)"],
+];
+
 async function renderSettings() {
   let s;
   try {
@@ -203,6 +210,13 @@ async function renderSettings() {
   }
   main.innerHTML = `
     <div class="settings">
+      <section>
+        <h2>外观</h2>
+        <div class="theme-pick" id="theme-pick">
+          ${THEME_OPTIONS.map(([id, name, sw]) => `<button data-theme-id="${id}"><i style="background:${sw}"></i>${name}</button>`).join("")}
+        </div>
+        <p class="muted">“跟随系统”时，Windows 浅色模式用雾霭，深色模式用夜航。</p>
+      </section>
       <section>
         <h2>采集快捷键</h2>
         <p class="muted">选中文字后按下它，会弹出“灵感 / 技能 / 知识”三个按钮。</p>
@@ -228,6 +242,10 @@ async function renderSettings() {
       <div id="phase3-extra"></div>
       <div id="settings-extra"></div>
     </div>`;
+  const pick = document.getElementById("theme-pick");
+  const markTheme = () => pick.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.themeId === window.synapseTheme.get()));
+  pick.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { window.synapseTheme.set(b.dataset.themeId); markTheme(); }));
+  markTheme();
   renderPhase3Settings(document.getElementById("phase3-extra"));
   renderSettingsExtra(document.getElementById("settings-extra"));
 

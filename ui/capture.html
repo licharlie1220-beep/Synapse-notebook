@@ -4,6 +4,8 @@
   <meta charset="utf-8" />
   <title>保存划词</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <script src="theme.js"></script>
   <style>
     body { background: var(--panel); border: 1px solid var(--line); overflow: hidden; user-select: none; }
     .wrap { padding: 12px 14px; display: flex; flex-direction: column; height: 100vh; gap: 10px; }
@@ -24,7 +26,7 @@
     .saved { flex: 1; display: grid; place-items: center; font-size: 15px; }
   </style>
 </head>
-<body>
+<body class="cap">
   <div class="wrap" id="app"></div>
   <script src="capture.js"></script>
 </body>

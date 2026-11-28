@@ -1,0 +1,132 @@
+/* 主题：雾霭（浅色）、夜航（深色）、青瓷（可选）。
+   html[data-theme] 由 theme.js 设置；“跟随系统”时浅色用雾霭、深色用夜航。 */
+
+/* ===== 雾霭：浅色莫兰迪 + 磨砂玻璃 ===== */
+html[data-theme="mist"] {
+  color-scheme: light;
+  --bg: #e9e6e1; --panel: rgba(255,255,255,.62); --panel-solid: #f7f5f2; --text: #3a3d42; --muted: #85878b;
+  --line: rgba(80,80,90,.12); --card-line: rgba(255,255,255,.75);
+  --accent: #647f99; --grad: linear-gradient(135deg, #7f98ae, #627d97 55%, #7b7598); --glow: rgba(111,138,163,.55); --ring: rgba(143,167,187,.22);
+  --c-inspiration: #c08a5c; --c-skill: #6f9a80; --c-knowledge: #7489b0; --danger: #b8605a;
+  --nav-bg: rgba(255,255,255,.35); --nav-text: var(--text); --nav-muted: var(--muted); --nav-hover: rgba(255,255,255,.5);
+  --nav-active: rgba(255,255,255,.88); --nav-active-text: #2f3337; --nav-active-shadow: 0 4px 14px -6px rgba(60,70,90,.25);
+  --main-bg: radial-gradient(1200px 500px at 90% -10%, rgba(176,190,210,.55), transparent 60%), radial-gradient(800px 500px at -10% 110%, rgba(214,190,176,.5), transparent 60%), #e9e6e1;
+  --shadow: 0 1px 0 rgba(255,255,255,.8) inset, 0 8px 24px -14px rgba(60,70,90,.28); --shadow-sm: 0 4px 14px -8px rgba(60,70,90,.25);
+  --shadow-hover: 0 1px 0 rgba(255,255,255,.8) inset, 0 12px 30px -14px rgba(60,70,90,.35);
+  --remark-bg: rgba(111,138,163,.08); --cap-bg: linear-gradient(160deg, #f8f6f3, #ece9e4); --bar-bg: rgba(233,230,225,.72);
+}
+
+/* ===== 夜航：深色莫兰迪 + 微光 ===== */
+html[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #1c1f24; --panel: rgba(39,43,50,.72); --panel-solid: #262a31; --text: #e3e1dc; --muted: #8e939b;
+  --line: rgba(255,255,255,.08); --card-line: rgba(160,190,210,.12);
+  --accent: #9fc0c9; --grad: linear-gradient(135deg, #4f8796, #5f6f9e 60%, #7d6a96); --glow: rgba(127,178,191,.6); --ring: rgba(127,178,191,.18); --dotglow: currentColor;
+  --c-inspiration: #d4a77c; --c-skill: #8fbf9f; --c-knowledge: #93a9d4; --danger: #d98a84;
+  --nav-bg: rgba(22,25,30,.85); --nav-text: var(--text); --nav-muted: var(--muted); --nav-hover: rgba(255,255,255,.05);
+  --nav-active: linear-gradient(90deg, rgba(127,178,191,.22), rgba(127,178,191,.04)); --nav-active-text: #eaf4f6; --nav-active-shadow: inset 2px 0 0 #7fb2bf;
+  --main-bg: radial-gradient(900px 420px at 85% -5%, rgba(127,178,191,.16), transparent 60%), radial-gradient(700px 420px at 0% 100%, rgba(180,154,192,.12), transparent 60%), #1c1f24;
+  --shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 10px 30px -18px rgba(0,0,0,.8); --shadow-sm: 0 0 0 1px rgba(127,178,191,.12);
+  --shadow-hover: 0 0 0 1px rgba(127,178,191,.3), 0 14px 34px -18px rgba(127,178,191,.35);
+  --remark-bg: rgba(255,255,255,.04); --cap-bg: radial-gradient(400px 200px at 100% 0%, rgba(127,178,191,.18), transparent 70%), #20242a; --bar-bg: rgba(28,31,36,.8);
+}
+
+/* ===== 青瓷：深色侧栏 + 米白内容 ===== */
+html[data-theme="celadon"] {
+  color-scheme: light;
+  --bg: #f1efea; --panel: #fbfaf7; --panel-solid: #fbfaf7; --text: #33383a; --muted: #858a87;
+  --line: #e4e1da; --card-line: #e8e5de;
+  --accent: #5f8f8b; --grad: linear-gradient(135deg, #7aa8a2, #5f8f8b 60%, #6e7f9b); --glow: rgba(95,143,139,.55); --ring: rgba(122,168,162,.25);
+  --c-inspiration: #c3895f; --c-skill: #6c9c7f; --c-knowledge: #6f86ad; --danger: #b85c55;
+  --nav-bg: #2e3437; --nav-text: #c3cccb; --nav-muted: #8d9796; --nav-hover: rgba(255,255,255,.06);
+  --nav-active: rgba(122,168,162,.2); --nav-active-text: #eef5f4; --nav-active-shadow: inset 0 0 0 1px rgba(122,168,162,.35);
+  --main-bg: linear-gradient(180deg, #f3f1ec, #ecebe6);
+  --shadow: 0 1px 2px rgba(40,50,50,.04), 0 6px 18px -12px rgba(40,50,50,.2); --shadow-sm: 0 2px 10px -6px rgba(40,50,50,.2);
+  --shadow-hover: 0 10px 26px -14px rgba(40,60,60,.3);
+  --remark-bg: #f1f4f2; --cap-bg: #fbfaf7; --bar-bg: rgba(240,238,233,.85);
+}
+
+/* ===== 公共：圆润 + 层次 ===== */
+html[data-theme] { --radius: 14px; }
+html[data-theme] body { background: var(--bg); font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; }
+html[data-theme] button, html[data-theme] input, html[data-theme] textarea, html[data-theme] select { border-radius: 10px; transition: background-color .15s, border-color .15s, box-shadow .15s, color .15s; }
+html[data-theme] input, html[data-theme] textarea, html[data-theme] select { background: var(--panel); border-color: var(--line); }
+html[data-theme] select option { background: var(--panel-solid); color: var(--text); }
+html[data-theme] input:focus, html[data-theme] textarea:focus, html[data-theme] select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+html[data-theme] button { background: var(--panel); border-color: var(--line); }
+html[data-theme] button:hover:not(:disabled) { border-color: var(--accent); }
+html[data-theme] button:disabled { opacity: .55; cursor: default; }
+html[data-theme] button.primary { background: var(--grad); border: 1px solid transparent; color: #fff; box-shadow: 0 4px 14px -4px var(--glow); }
+html[data-theme] button.primary:hover:not(:disabled) { filter: brightness(1.06); box-shadow: 0 6px 18px -4px var(--glow); }
+html[data-theme] button.danger { color: var(--danger); }
+html[data-theme] code { background: var(--remark-bg); padding: 1px 5px; border-radius: 6px; }
+
+/* 侧栏 */
+html[data-theme] body:not(.cap) { grid-template-columns: 196px 1fr; }
+html[data-theme] nav { background: var(--nav-bg); color: var(--nav-text); border-right: 1px solid var(--line); padding: 18px 12px; backdrop-filter: blur(18px); }
+html[data-theme="celadon"] nav { border-right: none; }
+html[data-theme] nav h1 { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 15px; letter-spacing: .4px; margin: 0 6px 18px; color: var(--nav-active-text); }
+html[data-theme="mist"] nav h1 { color: var(--text); }
+html[data-theme] nav h1::before { content: ""; flex: none; width: 26px; height: 26px; border-radius: 9px; background: var(--grad); box-shadow: 0 0 0 3px var(--ring), 0 6px 16px -6px var(--glow); }
+html[data-theme] nav a { color: var(--nav-text); border-radius: 10px; padding: 8px 12px; margin: 1px 0; }
+html[data-theme] nav a:hover { background: var(--nav-hover); }
+html[data-theme] nav a.active { background: var(--nav-active); color: var(--nav-active-text); box-shadow: var(--nav-active-shadow); }
+html[data-theme] nav a .count { color: var(--nav-muted); opacity: 1; font-variant-numeric: tabular-nums; }
+html[data-theme] nav .dot { width: 9px; height: 9px; box-shadow: 0 0 8px var(--dotglow, transparent); }
+html[data-theme] nav .sep { background: var(--line); }
+html[data-theme="celadon"] nav .sep { background: rgba(255,255,255,.08); }
+html[data-theme] .badge-due { border-radius: 999px; padding: 0 8px; }
+
+/* 内容区 */
+html[data-theme] main { background: var(--main-bg); padding: 22px 26px; }
+html[data-theme] .toolbar { top: -22px; padding: 6px 0 10px; background: var(--bar-bg); backdrop-filter: blur(14px); margin: 0 -8px 14px; padding-left: 8px; padding-right: 8px; border-radius: 0 0 14px 14px; }
+html[data-theme] .toolbar input { padding: 10px 16px; border-radius: 12px; box-shadow: var(--shadow-sm); }
+html[data-theme] .card { border-radius: var(--radius); border: 1px solid var(--card-line); background: var(--panel); box-shadow: var(--shadow); padding: 16px 18px; margin-bottom: 12px; backdrop-filter: blur(14px); position: relative; transition: box-shadow .2s, transform .2s; }
+html[data-theme] .card::before { content: ""; position: absolute; left: -1px; top: 16px; bottom: 16px; width: 3px; border-radius: 0 3px 3px 0; background: var(--card-mark, transparent); }
+html[data-theme] .card:hover { box-shadow: var(--shadow-hover); }
+html[data-theme] .card:has(.badge.inspiration) { --card-mark: var(--c-inspiration); }
+html[data-theme] .card:has(.badge.skill) { --card-mark: var(--c-skill); }
+html[data-theme] .card:has(.badge.knowledge) { --card-mark: var(--c-knowledge); }
+html[data-theme] .card .meta button { border-radius: 8px; background: transparent; border-color: transparent; color: var(--muted); }
+html[data-theme] .card .meta button:hover { background: var(--remark-bg); color: var(--text); }
+html[data-theme] .card .meta button.danger:hover { color: var(--danger); }
+html[data-theme] .card .remark { border-left: 0; background: var(--remark-bg); border-radius: 10px; padding: 8px 12px; }
+html[data-theme] .card .extra { color: var(--accent); }
+html[data-theme] .badge { border-radius: 999px; padding: 1px 10px; font-weight: 600; }
+html[data-theme] .badge.inspiration { background: color-mix(in srgb, var(--c-inspiration) 18%, transparent); color: var(--c-inspiration); }
+html[data-theme] .badge.skill { background: color-mix(in srgb, var(--c-skill) 18%, transparent); color: var(--c-skill); }
+html[data-theme] .badge.knowledge { background: color-mix(in srgb, var(--c-knowledge) 18%, transparent); color: var(--c-knowledge); }
+html[data-theme] .empty { color: var(--muted); }
+
+/* 设置 */
+html[data-theme] .settings section { border-radius: var(--radius); background: var(--panel); border: 1px solid var(--card-line); box-shadow: var(--shadow); padding: 16px 18px; backdrop-filter: blur(14px); }
+html[data-theme] .settings h2 { font-size: 15px; display: flex; align-items: center; gap: 8px; }
+html[data-theme] .settings h2::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+html[data-theme] .hotkey-box { border-radius: 12px; background: var(--remark-bg); border: 1px dashed var(--muted); }
+html[data-theme] .hotkey-box.recording { border: 1px solid var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+html[data-theme] .theme-pick { display: flex; gap: 10px; flex-wrap: wrap; }
+html[data-theme] .theme-pick button { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; min-width: 120px; border-radius: 12px; }
+html[data-theme] .theme-pick button.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+html[data-theme] .theme-pick i { display: block; width: 100%; height: 26px; border-radius: 8px; }
+
+/* 回顾 / 待办 / 找技能 */
+html[data-theme] .rv-tabs { border-bottom: 0; gap: 6px; background: var(--remark-bg); padding: 4px; border-radius: 12px; width: fit-content; }
+html[data-theme] .rv-tabs a { border: 0; border-radius: 9px; padding: 6px 14px; }
+html[data-theme] .rv-tabs a.active { background: var(--panel-solid); box-shadow: var(--shadow-sm); color: var(--text); }
+html[data-theme] .rv-note { border-radius: 12px; border: 1px dashed var(--line); background: var(--remark-bg); }
+html[data-theme] .chip { border-radius: 999px; padding: 1px 10px; background: var(--panel); }
+html[data-theme] .chip:hover { border-color: var(--accent); color: var(--accent); }
+html[data-theme] input.suggested { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+html[data-theme] .sk-bar { bottom: -22px; background: var(--bar-bg); backdrop-filter: blur(14px); border-top: 1px solid var(--line); margin: 0 -8px; padding: 12px 8px; border-radius: 14px 14px 0 0; }
+html[data-theme] input[type="checkbox"] { accent-color: var(--accent); }
+
+/* 取词弹窗 */
+html[data-theme] body.cap { background: var(--cap-bg); border: 1px solid var(--card-line); }
+html[data-theme] .cap .preview { font-size: 13.5px; }
+html[data-theme] .cap .buttons button { border-radius: 12px; padding: 10px 0; background: color-mix(in srgb, var(--b) 16%, var(--panel-solid)); color: var(--b); border: 1px solid color-mix(in srgb, var(--b) 35%, transparent); box-shadow: 0 6px 16px -10px var(--b); }
+html[data-theme] .cap .buttons button:hover { background: var(--b); color: #fff; }
+html[data-theme] .cap .b-inspiration { --b: var(--c-inspiration); }
+html[data-theme] .cap .b-skill { --b: var(--c-skill); }
+html[data-theme] .cap .b-knowledge { --b: var(--c-knowledge); }
+html[data-theme] .cap .buttons button kbd { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 5px; background: color-mix(in srgb, var(--b) 18%, transparent); margin-left: 6px; font-size: 10px; opacity: 1; }
+html[data-theme] .cap .saved { color: var(--accent); font-weight: 600; }
