@@ -2,6 +2,9 @@ mod ai;
 mod db;
 mod review;
 mod schedule;
+mod search;
+mod skills;
+mod backup;
 mod selection;
 
 use selection::Capture;
@@ -16,15 +19,21 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const DEFAULT_HOTKEY: &str = "Ctrl+Alt+KeyQ";
 const HOTKEY_KEY: &str = "hotkey";
+const DEFAULT_SEARCH_HOTKEY: &str = "Ctrl+Alt+KeyS";
+const SEARCH_HOTKEY_KEY: &str = "search_hotkey";
 const AUTOSTART_ARG: &str = "--autostart";
 
 pub(crate) struct AppState {
     db: Mutex<rusqlite::Connection>,
     /// 当前生效的快捷键字符串（与设置中保存的一致）
     hotkey: Mutex<String>,
+    /// 技能检索快捷键：选中任务描述后按下，直接检索相关技能
+    search_hotkey: Mutex<String>,
     /// 启动时注册快捷键失败的原因，显示在设置页
     hotkey_error: Mutex<Option<String>>,
     pending: Mutex<Option<Capture>>,
+    /// 检索快捷键取到的任务描述，主窗口加载时来取
+    pending_query: Mutex<Option<String>>,
     capturing: AtomicBool,
 }
 
@@ -47,6 +56,33 @@ fn unregister_hotkey(app: &AppHandle, s: &str) {
     if let Ok(sc) = parse_hotkey(s) {
         let _ = app.global_shortcut().unregister(sc);
     }
+}
+
+fn is_search_shortcut(app: &AppHandle, sc: &Shortcut) -> bool {
+    let s = app.state::<AppState>().search_hotkey.lock().unwrap().clone();
+    parse_hotkey(&s).map(|x| x == *sc).unwrap_or(false)
+}
+
+/// 检索快捷键：取选中的文字，打开“找技能”页并直接检索。
+fn on_search_hotkey(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.capturing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let cap = selection::capture();
+        append_capture_log(&app, &cap);
+        app.state::<AppState>().capturing.store(false, Ordering::SeqCst);
+        match cap.text {
+            Some(t) => {
+                *app.state::<AppState>().pending_query.lock().unwrap() = Some(t.clone());
+                show_main(&app, Some("skills"));
+                let _ = app.emit_to("main", "skill-query", t);
+            }
+            None => show_capture(&app, cap),
+        }
+    });
 }
 
 fn on_hotkey(app: &AppHandle) {
@@ -189,6 +225,7 @@ fn hide_capture(app: AppHandle) {
 #[derive(Serialize)]
 struct Settings {
     hotkey: String,
+    search_hotkey: String,
     hotkey_error: Option<String>,
     autostart: bool,
     data_dir: String,
@@ -198,6 +235,7 @@ struct Settings {
 fn get_settings(app: AppHandle, state: State<AppState>) -> Settings {
     Settings {
         hotkey: state.hotkey.lock().unwrap().clone(),
+        search_hotkey: state.search_hotkey.lock().unwrap().clone(),
         hotkey_error: state.hotkey_error.lock().unwrap().clone(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         data_dir: app.path().app_data_dir().map(|p| p.display().to_string()).unwrap_or_default(),
@@ -205,8 +243,10 @@ fn get_settings(app: AppHandle, state: State<AppState>) -> Settings {
 }
 
 /// 换快捷键：先注册新的，成功后再注销旧的并保存；失败则保持旧的不变。
+/// kind = "capture"（划词保存）或 "search"（检索技能）。
 #[tauri::command]
-fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> CmdResult<String> {
+fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String, kind: Option<String>) -> CmdResult<String> {
+    let is_search = kind.as_deref() == Some("search");
     let new_sc = parse_hotkey(&hotkey)?;
     if new_sc.mods.is_empty() {
         return Err("至少要包含 Ctrl、Alt 或 Shift 中的一个，否则会影响正常打字。".into());
@@ -214,7 +254,16 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> CmdResu
     if new_sc.mods.contains(tauri_plugin_global_shortcut::Modifiers::SUPER) {
         return Err("不支持 Win 键：松开 Win 键会弹出开始菜单，干扰取词。".into());
     }
-    let old = state.hotkey.lock().unwrap().clone();
+    let (slot, other, key) = if is_search {
+        (&state.search_hotkey, &state.hotkey, SEARCH_HOTKEY_KEY)
+    } else {
+        (&state.hotkey, &state.search_hotkey, HOTKEY_KEY)
+    };
+    let other_s = other.lock().unwrap().clone();
+    if parse_hotkey(&other_s).ok() == Some(new_sc) {
+        return Err("和另一个快捷键重复了，请换一个。".into());
+    }
+    let old = slot.lock().unwrap().clone();
     let old_registered = parse_hotkey(&old)
         .map(|sc| app.global_shortcut().is_registered(sc))
         .unwrap_or(false);
@@ -225,28 +274,41 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> CmdResu
     if old_registered {
         unregister_hotkey(&app, &old);
     }
-    db::set_setting(&state.db.lock().unwrap(), HOTKEY_KEY, &hotkey)?;
-    *state.hotkey.lock().unwrap() = hotkey.clone();
+    db::set_setting(&state.db.lock().unwrap(), key, &hotkey)?;
+    *slot.lock().unwrap() = hotkey.clone();
     *state.hotkey_error.lock().unwrap() = None;
     Ok(hotkey)
 }
 
-/// 在设置页录制新快捷键时暂停当前快捷键，避免按到它时触发采集。
+/// 在设置页录制新快捷键时暂停两个快捷键，避免按到它们时触发采集或检索。
 #[tauri::command]
 fn pause_hotkey(app: AppHandle, state: State<AppState>, paused: bool) -> CmdResult<()> {
-    let cur = state.hotkey.lock().unwrap().clone();
-    let sc = parse_hotkey(&cur)?;
-    let registered = app.global_shortcut().is_registered(sc);
-    if paused && registered {
-        unregister_hotkey(&app, &cur);
-    } else if !paused && !registered {
-        // 恢复失败（例如录制期间被别的程序抢走）时把原因显示出来
-        if let Err(e) = register_hotkey(&app, &cur) {
-            *state.hotkey_error.lock().unwrap() = Some(e.clone());
-            return Err(e);
+    let all = [state.hotkey.lock().unwrap().clone(), state.search_hotkey.lock().unwrap().clone()];
+    let mut errors = Vec::new();
+    for cur in all {
+        let Ok(sc) = parse_hotkey(&cur) else { continue };
+        let registered = app.global_shortcut().is_registered(sc);
+        if paused && registered {
+            unregister_hotkey(&app, &cur);
+        } else if !paused && !registered {
+            // 恢复失败（例如录制期间被别的程序抢走）时把原因显示出来
+            if let Err(e) = register_hotkey(&app, &cur) {
+                errors.push(e);
+            }
         }
     }
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        let e = errors.join("\n");
+        *state.hotkey_error.lock().unwrap() = Some(e.clone());
+        Err(e)
+    }
+}
+
+#[tauri::command]
+fn take_pending_query(state: State<AppState>) -> Option<String> {
+    state.pending_query.lock().unwrap().take()
 }
 
 #[tauri::command]
@@ -276,10 +338,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开笔记本", true, None::<&str>)?;
     let review = MenuItem::with_id(app, "review", "每周回顾", true, None::<&str>)?;
     let todos = MenuItem::with_id(app, "todos", "下周待办", true, None::<&str>)?;
+    let skills = MenuItem::with_id(app, "skills", "找技能", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &review, &todos, &settings, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &skills, &review, &todos, &settings, &sep, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Synapse 笔记")
@@ -289,6 +352,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => show_main(app, Some("notes")),
             "review" => show_main(app, Some("review")),
             "todos" => show_main(app, Some("todos")),
+            "skills" => show_main(app, Some("skills")),
             "settings" => show_main(app, Some("settings")),
             "quit" => quit_app(app),
             _ => {}
@@ -312,12 +376,17 @@ pub fn run() {
             show_main(app, None);
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART_ARG])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _sc, ev| {
+                .with_handler(|app, sc, ev| {
                     if ev.state() == ShortcutState::Pressed {
-                        on_hotkey(app);
+                        if is_search_shortcut(app, sc) {
+                            on_search_hotkey(app);
+                        } else {
+                            on_hotkey(app);
+                        }
                     }
                 })
                 .build(),
@@ -329,10 +398,14 @@ pub fn run() {
             let conn = db::open(&dir.join("synapse.db"))?;
             let hotkey = db::get_setting(&conn, HOTKEY_KEY).unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
             review::ensure_anchor(&conn);
+            let search_hotkey =
+                db::get_setting(&conn, SEARCH_HOTKEY_KEY).unwrap_or_else(|| DEFAULT_SEARCH_HOTKEY.to_string());
 
             app.manage(AppState {
                 db: Mutex::new(conn),
                 hotkey: Mutex::new(hotkey.clone()),
+                search_hotkey: Mutex::new(search_hotkey.clone()),
+                pending_query: Mutex::new(None),
                 hotkey_error: Mutex::new(None),
                 pending: Mutex::new(None),
                 capturing: AtomicBool::new(false),
@@ -347,6 +420,12 @@ pub fn run() {
                     true
                 }
             };
+            // 检索快捷键注册失败不打断启动，只在设置页提示
+            if let Err(e) = register_hotkey(&handle, &search_hotkey) {
+                let st = app.state::<AppState>();
+                let mut err = st.hotkey_error.lock().unwrap();
+                *err = Some(match err.take() { Some(prev) => format!("{prev}\n检索快捷键：{e}"), None => format!("检索快捷键：{e}") });
+            }
 
             // 开机自启时安静地待在托盘；手动启动或快捷键冲突时打开主窗口
             let autostarted = std::env::args().any(|a| a == AUTOSTART_ARG);
@@ -382,6 +461,13 @@ pub fn run() {
             set_hotkey,
             pause_hotkey,
             set_autostart,
+            take_pending_query,
+            skills::search_skills,
+            backup::backup_status,
+            backup::backup_choose_dir,
+            backup::backup_clear_dir,
+            backup::backup_now,
+            backup::backup_restore,
             review::snooze_review,
             review::get_review_state,
             review::set_review_schedule,

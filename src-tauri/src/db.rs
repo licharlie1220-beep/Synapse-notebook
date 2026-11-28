@@ -62,6 +62,10 @@ const MIGRATIONS: &[&str] = &[
         stats        TEXT NOT NULL DEFAULT '{}'  -- JSON
     );
     "#,
+    // v3：技能检索向量的计算时间
+    r#"
+    ALTER TABLE notes ADD COLUMN embedded_at INTEGER;
+    "#,
 ];
 
 pub fn now_ms() -> i64 {
@@ -468,6 +472,201 @@ pub fn list_reviews(conn: &Connection, limit: i64) -> Result<Vec<Review>, String
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
+// ---------- 第三期：技能检索 ----------
+
+pub struct SkillRow {
+    pub note: Note,
+    pub embedding: Option<Vec<u8>>,
+    pub embedding_model: Option<String>,
+    pub embedded_at: Option<i64>,
+}
+
+impl SkillRow {
+    /// 向量缺失、内容改过、或换了模型时需要重算。
+    pub fn needs_embedding(&self, model: &str) -> bool {
+        self.embedding.is_none()
+            || self.embedding_model.as_deref() != Some(model)
+            || self.embedded_at.unwrap_or(0) < self.note.updated_at
+    }
+
+    /// 用于计算向量的文本：内容 + 备注 + 标签。
+    pub fn embed_text(&self) -> String {
+        let mut t = self.note.content.clone();
+        if !self.note.note.is_empty() {
+            t.push_str("\n备注：");
+            t.push_str(&self.note.note);
+        }
+        if !self.note.tags.is_empty() {
+            t.push_str("\n标签：");
+            t.push_str(&self.note.tags.join("、"));
+        }
+        t
+    }
+}
+
+pub fn skills_for_search(conn: &Connection) -> Result<Vec<SkillRow>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {NOTE_COLUMNS}, embedding, embedding_model, embedded_at FROM notes
+             WHERE deleted_at IS NULL AND category = 'skill' AND status != 'archived'"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(SkillRow {
+                note: row_to_note(r)?,
+                embedding: r.get(16)?,
+                embedding_model: r.get(17)?,
+                embedded_at: r.get(18)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// 写入向量，不改 updated_at（不算用户修改）。
+pub fn set_embedding(conn: &Connection, id: &str, blob: &[u8], model: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE notes SET embedding = ?2, embedding_model = ?3, embedded_at = ?4 WHERE id = ?1",
+        params![id, blob, model, now_ms()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- 第三期：备份与恢复 ----------
+
+const EXPORT_COLUMNS: &[&str] = &[
+    "id", "category", "content", "note", "source_title", "source_app", "source_url", "created_at",
+    "updated_at", "deleted_at", "status", "review_week", "plan_text", "knowledge_category", "tags",
+    "reviewed_at", "done_at",
+];
+const REVIEW_EXPORT_COLUMNS: &[&str] =
+    &["id", "period", "target_week", "created_at", "completed_at", "summary", "stats"];
+
+fn rows_to_json(conn: &Connection, table: &str, cols: &[&str]) -> Result<Vec<serde_json::Value>, String> {
+    let mut stmt = conn
+        .prepare(&format!("SELECT {} FROM {table}", cols.join(", ")))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let mut m = serde_json::Map::new();
+            for (i, c) in cols.iter().enumerate() {
+                let v: rusqlite::types::Value = r.get(i)?;
+                m.insert(
+                    c.to_string(),
+                    match v {
+                        rusqlite::types::Value::Null => serde_json::Value::Null,
+                        rusqlite::types::Value::Integer(n) => n.into(),
+                        rusqlite::types::Value::Real(f) => f.into(),
+                        rusqlite::types::Value::Text(t) => t.into(),
+                        rusqlite::types::Value::Blob(_) => serde_json::Value::Null,
+                    },
+                );
+            }
+            Ok(serde_json::Value::Object(m))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// 全量导出（含软删除的记录，以便恢复时也能传播删除）。不含向量，恢复后会重算。
+pub fn export_all(conn: &Connection) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "format": "synapse-notebook-backup",
+        "version": 1,
+        "exported_at": now_ms(),
+        "notes": rows_to_json(conn, "notes", EXPORT_COLUMNS)?,
+        "reviews": rows_to_json(conn, "reviews", REVIEW_EXPORT_COLUMNS)?,
+    }))
+}
+
+fn json_to_sql(v: &serde_json::Value) -> rusqlite::types::Value {
+    match v {
+        serde_json::Value::Null => rusqlite::types::Value::Null,
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(rusqlite::types::Value::Integer)
+            .unwrap_or_else(|| rusqlite::types::Value::Real(n.as_f64().unwrap_or(0.0))),
+        serde_json::Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+        other => rusqlite::types::Value::Text(other.to_string()),
+    }
+}
+
+#[derive(Debug, Serialize, Default, PartialEq)]
+pub struct ImportResult {
+    pub inserted: usize,
+    pub updated: usize,
+    pub skipped: usize,
+}
+
+/// 合并导入：本地没有的插入；两边都有时，updated_at 较新的一方为准。
+pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result<ImportResult, String> {
+    if backup["format"] != "synapse-notebook-backup" {
+        return Err("不是 Synapse 笔记的备份文件".into());
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut res = ImportResult::default();
+    let placeholders: Vec<String> = (1..=EXPORT_COLUMNS.len()).map(|i| format!("?{i}")).collect();
+    let insert_sql = format!(
+        "INSERT OR REPLACE INTO notes ({}) VALUES ({})",
+        EXPORT_COLUMNS.join(", "),
+        placeholders.join(", ")
+    );
+    for n in backup["notes"].as_array().cloned().unwrap_or_default() {
+        let Some(id) = n["id"].as_str() else { res.skipped += 1; continue };
+        if n["category"].as_str().map(|c| !CATEGORIES.contains(&c)).unwrap_or(true) {
+            res.skipped += 1;
+            continue;
+        }
+        let remote_updated = n["updated_at"].as_i64().unwrap_or(0);
+        let local: Option<i64> = tx
+            .query_row("SELECT updated_at FROM notes WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match local {
+            Some(l) if l >= remote_updated => { res.skipped += 1; continue; }
+            Some(_) => res.updated += 1,
+            None => res.inserted += 1,
+        }
+        let vals: Vec<rusqlite::types::Value> = EXPORT_COLUMNS.iter().map(|c| json_to_sql(&n[*c])).collect();
+        tx.execute(&insert_sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
+    }
+    for r in backup["reviews"].as_array().cloned().unwrap_or_default() {
+        let vals: Vec<rusqlite::types::Value> = REVIEW_EXPORT_COLUMNS
+            .iter()
+            .map(|c| if *c == "stats" { rusqlite::types::Value::Text(r[*c].as_str().unwrap_or("{}").to_string()) } else { json_to_sql(&r[*c]) })
+            .collect();
+        tx.execute(
+            "INSERT OR IGNORE INTO reviews (id, period, target_week, created_at, completed_at, summary, stats)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params_from_iter(vals),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(res)
+}
+
+/// 已归类的知识，按分类分组。
+pub fn knowledge_by_category(conn: &Connection) -> Result<std::collections::BTreeMap<String, Vec<Note>>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {NOTE_COLUMNS} FROM notes
+             WHERE deleted_at IS NULL AND category = 'knowledge'
+               AND knowledge_category IS NOT NULL AND knowledge_category != ''
+             ORDER BY created_at"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], row_to_note).map_err(|e| e.to_string())?;
+    let mut map = std::collections::BTreeMap::new();
+    for n in rows {
+        let n = n.map_err(|e| e.to_string())?;
+        map.entry(n.knowledge_category.clone().unwrap_or_default()).or_insert_with(Vec::new).push(n);
+    }
+    Ok(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,6 +777,59 @@ mod tests {
         let all = list_reviews(&c, 10).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].summary, "小结");
+    }
+
+    #[test]
+    fn embeddings_staleness() {
+        let c = mem();
+        let n = add(&c, "skill", "技能");
+        let row = |c: &Connection| skills_for_search(c).unwrap().into_iter().next().unwrap();
+        assert!(row(&c).needs_embedding("m1"));
+        set_embedding(&c, &n.id, &[0, 0, 128, 63], "m1").unwrap();
+        assert!(!row(&c).needs_embedding("m1"));
+        assert!(row(&c).needs_embedding("m2"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        set_skill_tags(&c, &n.id, &["写周报".into()]).unwrap();
+        assert!(row(&c).needs_embedding("m1"));
+        assert!(row(&c).embed_text().contains("写周报"));
+    }
+
+    #[test]
+    fn backup_roundtrip_and_merge() {
+        let mut a = mem();
+        let k = add(&a, "knowledge", "知识");
+        set_knowledge_category(&a, &k.id, "数据库").unwrap();
+        let gone = add(&a, "skill", "删掉的");
+        delete_note(&a, &gone.id).unwrap();
+        ensure_review(&a, "2026-11-29", "2026-W49").unwrap();
+        let backup = export_all(&a).unwrap();
+        assert_eq!(backup["notes"].as_array().unwrap().len(), 2);
+
+        // 恢复到空库
+        let mut b = mem();
+        let r = import_merge(&mut b, &backup).unwrap();
+        assert_eq!(r, ImportResult { inserted: 2, updated: 0, skipped: 0 });
+        assert_eq!(list_notes(&b, None, None).unwrap().len(), 1);
+        assert_eq!(knowledge_by_category(&b).unwrap()["数据库"].len(), 1);
+        assert!(get_review(&b, "2026-11-29").unwrap().is_some());
+
+        // 再导一次：没有变化
+        assert_eq!(import_merge(&mut b, &backup).unwrap().skipped, 2);
+
+        // 本地更新后，旧备份不覆盖本地
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        update_note(&b, &k.id, "knowledge", "本地新内容", "").unwrap();
+        import_merge(&mut b, &backup).unwrap();
+        assert_eq!(get_note(&b, &k.id).unwrap().unwrap().content, "本地新内容");
+
+        // 备份较新时覆盖本地
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        update_note(&a, &k.id, "knowledge", "远端更新", "").unwrap();
+        let r = import_merge(&mut b, &export_all(&a).unwrap()).unwrap();
+        assert_eq!(r.updated, 1);
+        assert_eq!(get_note(&b, &k.id).unwrap().unwrap().content, "远端更新");
+
+        assert!(import_merge(&mut b, &serde_json::json!({"format": "x"})).is_err());
     }
 
     #[test]

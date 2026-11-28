@@ -9,6 +9,8 @@ use std::time::Duration;
 const KEYRING_SERVICE: &str = "synapse-notebook";
 const KEYRING_USER: &str = "gemini-api-key";
 pub const DEFAULT_MODEL: &str = "gemini-flash-latest";
+pub const EMBED_MODEL: &str = "gemini-embedding-001";
+const EMBED_DIM: u32 = 768;
 const MAX_ITEM_CHARS: usize = 1500;
 
 // ---------- 密钥 ----------
@@ -34,8 +36,34 @@ pub fn delete_key() -> Result<(), String> {
 
 // ---------- 调用 ----------
 
+pub(crate) fn agent() -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| format!("初始化 TLS 失败：{e}"))?;
+    Ok(ureq::AgentBuilder::new()
+        .tls_connector(std::sync::Arc::new(tls))
+        .timeout(Duration::from_secs(60))
+        .build())
+}
+
+fn post(key: &str, model: &str, method: &str, body: Value) -> Result<Value, String> {
+    let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}");
+    match agent()?.post(&url).set("x-goog-api-key", key).send_json(body) {
+        Ok(r) => r.into_json().map_err(|e| format!("Gemini 返回无法解析：{e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            let detail: Value = r.into_json().unwrap_or(Value::Null);
+            let msg = detail["error"]["message"].as_str().unwrap_or("").to_string();
+            Err(match code {
+                400 if msg.contains("API key") => "API 密钥无效，请在设置里检查。".into(),
+                401 | 403 => format!("密钥没有权限（{code}）：{msg}"),
+                404 => format!("找不到模型 {model}，请在设置里换一个模型名。"),
+                429 => "请求太频繁或额度用完，请稍后再试。".into(),
+                _ => format!("Gemini 返回错误 {code}：{msg}"),
+            })
+        }
+        Err(e) => Err(format!("连不上 Gemini：{e}")),
+    }
+}
+
 fn call(key: &str, model: &str, prompt: &str, schema: Option<Value>) -> Result<String, String> {
-    let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
     let mut gen = json!({ "temperature": 0.3 });
     if let Some(s) = schema {
         gen["responseMimeType"] = json!("application/json");
@@ -45,30 +73,7 @@ fn call(key: &str, model: &str, prompt: &str, schema: Option<Value>) -> Result<S
         "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
         "generationConfig": gen,
     });
-    let tls = native_tls::TlsConnector::new().map_err(|e| format!("初始化 TLS 失败：{e}"))?;
-    let agent = ureq::AgentBuilder::new()
-        .tls_connector(std::sync::Arc::new(tls))
-        .timeout(Duration::from_secs(60))
-        .build();
-    let resp = agent
-        .post(&url)
-        .set("x-goog-api-key", key)
-        .send_json(body);
-    let value: Value = match resp {
-        Ok(r) => r.into_json().map_err(|e| format!("Gemini 返回无法解析：{e}"))?,
-        Err(ureq::Error::Status(code, r)) => {
-            let detail: Value = r.into_json().unwrap_or(Value::Null);
-            let msg = detail["error"]["message"].as_str().unwrap_or("").to_string();
-            return Err(match code {
-                400 if msg.contains("API key") => "API 密钥无效，请在设置里检查。".into(),
-                401 | 403 => format!("密钥没有权限（{code}）：{msg}"),
-                404 => format!("找不到模型 {model}，请在设置里换一个模型名。"),
-                429 => "请求太频繁或额度用完，请稍后再试。".into(),
-                _ => format!("Gemini 返回错误 {code}：{msg}"),
-            });
-        }
-        Err(e) => return Err(format!("连不上 Gemini：{e}")),
-    };
+    let value = post(key, model, "generateContent", body)?;
     let parts = value["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
     let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
     if text.trim().is_empty() {
@@ -174,6 +179,34 @@ pub fn weekly_summary(key: &str, model: &str, digest: &str) -> Result<String, St
          这周主要关注了什么、学到了哪些技能和知识、下周打算做什么。语气平实，不要客套，不要使用 Markdown 标题。\n\n{digest}"
     );
     call(key, model, &prompt, None).map(|t| t.trim().to_string())
+}
+
+/// 计算向量。query = true 用于检索语句，false 用于被检索的技能。每批最多 100 条。
+pub fn embed(key: &str, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
+    let task = if query { "RETRIEVAL_QUERY" } else { "RETRIEVAL_DOCUMENT" };
+    let mut out = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(100) {
+        let requests: Vec<Value> = chunk
+            .iter()
+            .map(|t| json!({
+                "model": format!("models/{EMBED_MODEL}"),
+                "content": { "parts": [{ "text": truncate(t) }] },
+                "taskType": task,
+                "outputDimensionality": EMBED_DIM,
+            }))
+            .collect();
+        let v = post(key, EMBED_MODEL, "batchEmbedContents", json!({ "requests": requests }))?;
+        let embs = v["embeddings"].as_array().cloned().unwrap_or_default();
+        if embs.len() != chunk.len() {
+            return Err("Gemini 返回的向量数量不对".into());
+        }
+        for e in embs {
+            out.push(
+                e["values"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default(),
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// 用一个极短的请求验证密钥和模型名是否可用。

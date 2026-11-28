@@ -25,6 +25,7 @@ function setView(view) {
   if (view === "settings") renderSettings();
   else if (view === "review") renderReview();
   else if (view === "todos") renderTodos();
+  else if (view === "skills") renderSkills();
   else renderNotesShell();
 }
 
@@ -221,11 +222,13 @@ async function renderSettings() {
       <section>
         <h2>数据位置</h2>
         <p><code>${esc(s.data_dir)}\\synapse.db</code></p>
-        <p class="muted">所有记录只保存在本机。Google Drive 同步在第三期加入。</p>
+        <p class="muted">所有记录保存在本机；连接 Google Drive 后可备份到云端。</p>
         <p class="muted">取词失败时，同目录下的 <code>capture.log</code> 记录了每次取词的步骤（不含选中的正文），把相关几行发给开发者即可定位原因。</p>
       </section>
+      <div id="phase3-extra"></div>
       <div id="settings-extra"></div>
     </div>`;
+  renderPhase3Settings(document.getElementById("phase3-extra"));
   renderSettingsExtra(document.getElementById("settings-extra"));
 
   const box = document.getElementById("hk");
@@ -298,7 +301,7 @@ listen("notes-changed", () => {
 });
 listen("navigate", (ev) => {
   const p = ev.payload;
-  if (["settings", "review", "todos"].includes(p)) setView(p);
+  if (["settings", "review", "todos", "skills"].includes(p)) setView(p);
   else setView(NOTE_VIEWS.includes(state.view) ? state.view : "all");
 });
 

@@ -74,6 +74,7 @@ fn current_target_week(state: &State<AppState>) -> String {
 pub fn spawn_scheduler(app: AppHandle) {
     std::thread::spawn(move || loop {
         check_due(&app);
+        crate::backup::daily_check(&app);
         std::thread::sleep(std::time::Duration::from_secs(30));
     });
 }
@@ -337,6 +338,7 @@ pub fn complete_review(app: AppHandle, state: State<AppState>, summary: String) 
     let _ = db::set_setting(&conn, K_SNOOZE, "");
     drop(conn);
     changed(&app);
+    crate::backup::backup_in_background(&app);
     Ok(r)
 }
 

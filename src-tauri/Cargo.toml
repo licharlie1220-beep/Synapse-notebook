@@ -1,6 +1,6 @@
 [package]
 name = "synapse-notebook"
-version = "0.2.1"
+version = "0.3.0"
 description = "Synapse 笔记：划词采集灵感 / 技能 / 知识"
 edition = "2021"
 
@@ -27,6 +27,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # 用系统 TLS（Windows 为 SChannel）：包更小，并沿用系统证书与代理设置
 ureq = { version = "2", default-features = false, features = ["json", "native-tls"] }
 native-tls = "0.2"
+tauri-plugin-dialog = "2"
 keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(windows)'.dependencies]
