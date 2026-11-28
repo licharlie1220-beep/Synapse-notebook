@@ -1,6 +1,6 @@
 [package]
 name = "synapse-notebook"
-version = "0.3.1"
+version = "0.4.0"
 description = "Synapse 笔记：划词采集灵感 / 技能 / 知识"
 edition = "2021"
 
