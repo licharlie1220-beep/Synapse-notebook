@@ -48,6 +48,20 @@ const MIGRATIONS: &[&str] = &[
         value TEXT NOT NULL
     );
     "#,
+    // v2：周回顾
+    r#"
+    ALTER TABLE notes ADD COLUMN reviewed_at INTEGER;
+    ALTER TABLE notes ADD COLUMN done_at INTEGER;
+    CREATE TABLE reviews (
+        id           TEXT PRIMARY KEY,
+        period       TEXT NOT NULL UNIQUE,   -- 本次回顾对应的计划时间日期，如 2026-11-29
+        target_week  TEXT NOT NULL,          -- 灵感排进的“下周”，ISO 周
+        created_at   INTEGER NOT NULL,
+        completed_at INTEGER,
+        summary      TEXT NOT NULL DEFAULT '',
+        stats        TEXT NOT NULL DEFAULT '{}'  -- JSON
+    );
+    "#,
 ];
 
 pub fn now_ms() -> i64 {
@@ -92,10 +106,12 @@ pub struct Note {
     pub plan_text: Option<String>,
     pub knowledge_category: Option<String>,
     pub tags: Vec<String>,
+    pub done_at: Option<i64>,
+    pub reviewed_at: Option<i64>,
 }
 
 const NOTE_COLUMNS: &str = "id, category, content, note, source_title, source_app, source_url, \
-    created_at, updated_at, status, review_week, plan_text, knowledge_category, tags";
+    created_at, updated_at, status, review_week, plan_text, knowledge_category, tags, done_at, reviewed_at";
 
 fn row_to_note(r: &Row) -> rusqlite::Result<Note> {
     let tags_json: String = r.get(13)?;
@@ -114,6 +130,8 @@ fn row_to_note(r: &Row) -> rusqlite::Result<Note> {
         plan_text: r.get(11)?,
         knowledge_category: r.get(12)?,
         tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        done_at: r.get(14)?,
+        reviewed_at: r.get(15)?,
     })
 }
 
@@ -245,6 +263,211 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
     Ok(())
 }
 
+
+// ---------- 第二期：周回顾 ----------
+
+/// 待回顾的条目：status = inbox 的所有条目（未处理的会一直留到下次）。
+/// 灵感还包括以前排期但没完成的（target_week 早于本次目标周）。
+pub fn review_items(conn: &Connection, category: &str, target_week: &str) -> Result<Vec<Note>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {NOTE_COLUMNS} FROM notes
+             WHERE deleted_at IS NULL AND category = ?1
+               AND (status = 'inbox'
+                    OR (?1 = 'inspiration' AND status = 'planned' AND (review_week IS NULL OR review_week < ?2)))
+             ORDER BY created_at ASC"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![category, target_week], row_to_note).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn set_fields(conn: &Connection, id: &str, sql_set: &str, extra: &[&dyn rusqlite::ToSql]) -> Result<Note, String> {
+    let ts = now_ms();
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&id, &ts];
+    args.extend_from_slice(extra);
+    let changed = conn
+        .execute(
+            &format!("UPDATE notes SET {sql_set}, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL"),
+            args.as_slice(),
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("记录不存在或已删除".into());
+    }
+    get_note(conn, id)?.ok_or_else(|| "记录不存在".into())
+}
+
+/// 灵感 → 下周待办。plan_text 是用户自己写的排期文字，不做提醒。
+pub fn plan_inspiration(conn: &Connection, id: &str, target_week: &str, plan_text: &str) -> Result<Note, String> {
+    set_fields(
+        conn,
+        id,
+        "status = 'planned', review_week = ?3, plan_text = ?4, reviewed_at = ?2, done_at = NULL",
+        &[&target_week, &plan_text.trim()],
+    )
+}
+
+/// 先留着：回到待回顾，下次回顾再处理。
+pub fn keep_for_later(conn: &Connection, id: &str) -> Result<Note, String> {
+    set_fields(conn, id, "status = 'inbox', reviewed_at = ?2", &[])
+}
+
+/// 丢弃：归档而不是删除，列表里仍可查到。
+pub fn archive_note(conn: &Connection, id: &str) -> Result<Note, String> {
+    set_fields(conn, id, "status = 'archived', reviewed_at = ?2", &[])
+}
+
+pub fn set_done(conn: &Connection, id: &str, done: bool) -> Result<Note, String> {
+    if done {
+        set_fields(conn, id, "status = 'done', done_at = ?2", &[])
+    } else {
+        set_fields(conn, id, "status = 'planned', done_at = NULL", &[])
+    }
+}
+
+pub fn set_plan_text(conn: &Connection, id: &str, plan_text: &str) -> Result<Note, String> {
+    set_fields(conn, id, "plan_text = ?3", &[&plan_text.trim()])
+}
+
+fn clean_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags {
+        let t = t.trim().trim_start_matches('#').trim();
+        if !t.is_empty() && !out.iter().any(|o| o == t) {
+            out.push(t.chars().take(30).collect());
+        }
+    }
+    out
+}
+
+/// 技能：标上服务于哪些任务/主题，并标记为已回顾。
+pub fn set_skill_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<Note, String> {
+    let json = serde_json::to_string(&clean_tags(tags)).unwrap();
+    set_fields(conn, id, "tags = ?3, status = 'reviewed', reviewed_at = ?2", &[&json])
+}
+
+/// 知识：归类并标记为已回顾。
+pub fn set_knowledge_category(conn: &Connection, id: &str, category: &str) -> Result<Note, String> {
+    let c = category.trim();
+    if c.is_empty() {
+        return Err("分类不能为空".into());
+    }
+    set_fields(conn, id, "knowledge_category = ?3, status = 'reviewed', reviewed_at = ?2", &[&c])
+}
+
+/// 所有已用过的技能标签，按使用次数排序。
+pub fn all_tags(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT j.value, COUNT(*) c FROM notes, json_each(notes.tags) j
+             WHERE notes.deleted_at IS NULL GROUP BY j.value ORDER BY c DESC, j.value",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn all_knowledge_categories(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT knowledge_category, COUNT(*) c FROM notes
+             WHERE deleted_at IS NULL AND knowledge_category IS NOT NULL AND knowledge_category != ''
+             GROUP BY knowledge_category ORDER BY c DESC, knowledge_category",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// 待办：已排期和已完成的灵感，按目标周倒序。
+pub fn list_todos(conn: &Connection) -> Result<Vec<Note>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {NOTE_COLUMNS} FROM notes
+             WHERE deleted_at IS NULL AND category = 'inspiration' AND status IN ('planned','done')
+             ORDER BY review_week DESC, status = 'done', updated_at DESC LIMIT 500"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], row_to_note).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn get_notes(conn: &Connection, ids: &[String]) -> Result<Vec<Note>, String> {
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(n) = get_note(conn, id)? {
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Review {
+    pub id: String,
+    pub period: String,
+    pub target_week: String,
+    pub created_at: i64,
+    pub completed_at: Option<i64>,
+    pub summary: String,
+    pub stats: serde_json::Value,
+}
+
+fn row_to_review(r: &Row) -> rusqlite::Result<Review> {
+    let stats: String = r.get(6)?;
+    Ok(Review {
+        id: r.get(0)?,
+        period: r.get(1)?,
+        target_week: r.get(2)?,
+        created_at: r.get(3)?,
+        completed_at: r.get(4)?,
+        summary: r.get(5)?,
+        stats: serde_json::from_str(&stats).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+const REVIEW_COLUMNS: &str = "id, period, target_week, created_at, completed_at, summary, stats";
+
+pub fn get_review(conn: &Connection, period: &str) -> Result<Option<Review>, String> {
+    conn.query_row(
+        &format!("SELECT {REVIEW_COLUMNS} FROM reviews WHERE period = ?1"),
+        [period],
+        row_to_review,
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+/// 取得（不存在则创建）某个周期的回顾记录。
+pub fn ensure_review(conn: &Connection, period: &str, target_week: &str) -> Result<Review, String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO reviews (id, period, target_week, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![uuid::Uuid::new_v4().to_string(), period, target_week, now_ms()],
+    )
+    .map_err(|e| e.to_string())?;
+    get_review(conn, period)?.ok_or_else(|| "创建回顾记录失败".into())
+}
+
+pub fn complete_review(conn: &Connection, period: &str, summary: &str, stats: &serde_json::Value) -> Result<Review, String> {
+    conn.execute(
+        "UPDATE reviews SET completed_at = ?2, summary = ?3, stats = ?4 WHERE period = ?1",
+        params![period, now_ms(), summary, stats.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    get_review(conn, period)?.ok_or_else(|| "回顾记录不存在".into())
+}
+
+pub fn list_reviews(conn: &Connection, limit: i64) -> Result<Vec<Review>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {REVIEW_COLUMNS} FROM reviews WHERE completed_at IS NOT NULL ORDER BY period DESC LIMIT ?1"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([limit], row_to_review).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +517,67 @@ mod tests {
         set_setting(&c, "hotkey", "Ctrl+Alt+KeyQ").unwrap();
         set_setting(&c, "hotkey", "Ctrl+Alt+KeyW").unwrap();
         assert_eq!(get_setting(&c, "hotkey").as_deref(), Some("Ctrl+Alt+KeyW"));
+    }
+
+    fn add(c: &Connection, cat: &str, text: &str) -> Note {
+        insert_note(c, NewNote { category: cat, content: text, source_title: "", source_app: "" }).unwrap()
+    }
+
+    #[test]
+    fn review_flow() {
+        let c = mem();
+        let a = add(&c, "inspiration", "灵感A");
+        let b = add(&c, "inspiration", "灵感B");
+        let d = add(&c, "inspiration", "灵感C");
+        assert_eq!(review_items(&c, "inspiration", "2026-W49").unwrap().len(), 3);
+
+        plan_inspiration(&c, &a.id, "2026-W49", " 周三晚上 ").unwrap();
+        keep_for_later(&c, &b.id).unwrap();
+        archive_note(&c, &d.id).unwrap();
+        // 已排进本周目标的不再出现；留着的仍在
+        let left = review_items(&c, "inspiration", "2026-W49").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, b.id);
+        let todos = list_todos(&c).unwrap();
+        assert_eq!(todos.len(), 1);
+        assert_eq!(todos[0].plan_text.as_deref(), Some("周三晚上"));
+
+        // 下一周回顾时，上周没完成的待办会回来
+        assert_eq!(review_items(&c, "inspiration", "2026-W50").unwrap().len(), 2);
+        set_done(&c, &a.id, true).unwrap();
+        assert_eq!(review_items(&c, "inspiration", "2026-W50").unwrap().len(), 1);
+        assert!(list_todos(&c).unwrap()[0].done_at.is_some());
+    }
+
+    #[test]
+    fn skill_tags_and_knowledge_categories() {
+        let c = mem();
+        let s1 = add(&c, "skill", "技能1");
+        let s2 = add(&c, "skill", "技能2");
+        let k = add(&c, "knowledge", "知识1");
+        set_skill_tags(&c, &s1.id, &["#Rust".into(), "Rust".into(), " 桌面开发 ".into(), "".into()]).unwrap();
+        let n = set_skill_tags(&c, &s2.id, &["Rust".into()]).unwrap();
+        assert_eq!(n.status, "reviewed");
+        assert_eq!(get_note(&c, &s1.id).unwrap().unwrap().tags, vec!["Rust", "桌面开发"]);
+        assert_eq!(all_tags(&c).unwrap(), vec!["Rust", "桌面开发"]);
+        assert!(review_items(&c, "skill", "2026-W49").unwrap().is_empty());
+
+        assert!(set_knowledge_category(&c, &k.id, "  ").is_err());
+        set_knowledge_category(&c, &k.id, "数据库").unwrap();
+        assert_eq!(all_knowledge_categories(&c).unwrap(), vec!["数据库"]);
+    }
+
+    #[test]
+    fn reviews_records() {
+        let c = mem();
+        let r = ensure_review(&c, "2026-11-29", "2026-W49").unwrap();
+        let r2 = ensure_review(&c, "2026-11-29", "2026-W49").unwrap();
+        assert_eq!(r.id, r2.id);
+        assert!(list_reviews(&c, 10).unwrap().is_empty());
+        complete_review(&c, "2026-11-29", "小结", &serde_json::json!({"planned": 1})).unwrap();
+        let all = list_reviews(&c, 10).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].summary, "小结");
     }
 
     #[test]

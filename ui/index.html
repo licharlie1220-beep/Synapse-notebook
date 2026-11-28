@@ -17,6 +17,9 @@
     nav a .count { font-size: 12px; opacity: .7; }
     nav .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 8px; }
     nav .spacer { flex: 1; }
+    nav .sep { height: 1px; background: var(--line); margin: 8px 6px; }
+    .badge-due { background: var(--danger); color: #fff; border-radius: 9px; font-size: 11px; padding: 0 6px; line-height: 18px; }
+    .card .extra { margin-top: 6px; font-size: 12px; color: var(--accent); }
     main { overflow: auto; padding: 16px 20px; }
     .toolbar { display: flex; gap: 8px; margin-bottom: 14px; position: sticky; top: -16px; background: var(--bg); padding: 4px 0 8px; }
     .toolbar input { flex: 1; }
@@ -45,6 +48,23 @@
     .msg.err { color: var(--danger); }
     .msg.ok { color: var(--c-skill); }
     ul.tips { margin: 6px 0; padding-left: 20px; color: var(--muted); font-size: 13px; }
+    .rv h2 { margin: 0 0 4px; font-size: 18px; }
+    .rv h3 { font-size: 14px; margin: 18px 0 8px; }
+    .rv-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+    .rv-note { background: var(--panel); border: 1px dashed var(--line); border-radius: 6px; padding: 8px 12px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+    .rv-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+    .rv-tabs a { padding: 6px 14px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--muted); }
+    .rv-tabs a.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+    .chips { margin-bottom: 10px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chip { border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; cursor: pointer; color: var(--text); }
+    .chip:hover { border-color: var(--accent); }
+    input.suggested { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+    ul.handled { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+    details.card summary { cursor: pointer; }
+    .todo-row { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+    .todo-row input { margin-top: 4px; }
+    .todo .plan { margin: 8px 0 0 24px; width: calc(100% - 24px); font-size: 13px; }
+    .todo.done .content { text-decoration: line-through; color: var(--muted); }
     code { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
   </style>
 </head>
@@ -55,10 +75,14 @@
     <a data-view="inspiration"><span><i class="dot" style="background:var(--c-inspiration)"></i>灵感</span><span class="count" data-count="inspiration"></span></a>
     <a data-view="skill"><span><i class="dot" style="background:var(--c-skill)"></i>技能</span><span class="count" data-count="skill"></span></a>
     <a data-view="knowledge"><span><i class="dot" style="background:var(--c-knowledge)"></i>知识</span><span class="count" data-count="knowledge"></span></a>
+    <div class="sep"></div>
+    <a data-view="review"><span>每周回顾</span><span class="badge-due" id="review-badge" hidden></span></a>
+    <a data-view="todos"><span>下周待办</span></a>
     <div class="spacer"></div>
     <a data-view="settings"><span>设置</span></a>
   </nav>
   <main id="main"></main>
   <script src="main.js"></script>
+  <script src="review.js"></script>
 </body>
 </html>

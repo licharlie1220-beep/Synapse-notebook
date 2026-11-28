@@ -23,8 +23,12 @@ function setView(view) {
   state.confirmDelete = null;
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
   if (view === "settings") renderSettings();
+  else if (view === "review") renderReview();
+  else if (view === "todos") renderTodos();
   else renderNotesShell();
 }
+
+const NOTE_VIEWS = ["all", "inspiration", "skill", "knowledge"];
 
 document.querySelectorAll("nav a").forEach((a) => a.addEventListener("click", () => setView(a.dataset.view)));
 
@@ -38,6 +42,7 @@ async function refreshCounts() {
       document.querySelector(`[data-count="${c}"]`).textContent = map[c] || "";
     }
     document.querySelector('[data-count="all"]').textContent = total || "";
+    if (typeof refreshReviewBadge === "function") refreshReviewBadge();
   } catch (e) {
     console.error(e);
   }
@@ -105,6 +110,7 @@ function renderCard(n) {
     <div class="card" data-id="${n.id}">
       <div class="content ${expanded ? "" : "clamp"}" data-act="toggle" title="${expanded ? "" : "点击展开"}">${esc(n.content)}</div>
       ${n.note ? `<div class="remark">${esc(n.note)}</div>` : ""}
+      ${cardExtra(n)}
       <div class="meta">
         <span class="badge ${n.category}">${LABELS[n.category]}</span>
         <span>${fmtTime(n.created_at)}</span>
@@ -114,6 +120,16 @@ function renderCard(n) {
           : `<button data-act="edit">编辑</button><button class="danger" data-act="del">删除</button>`}
       </div>
     </div>`;
+}
+
+function cardExtra(n) {
+  const bits = [];
+  if (n.category === "inspiration" && n.status === "planned") bits.push(`待办 ${esc(n.review_week || "")}${n.plan_text ? "：" + esc(n.plan_text) : ""}`);
+  if (n.category === "inspiration" && n.status === "done") bits.push("已完成");
+  if (n.category === "inspiration" && n.status === "archived") bits.push("已丢弃");
+  if (n.category === "skill" && n.tags?.length) bits.push(n.tags.map((t) => `#${esc(t)}`).join(" "));
+  if (n.category === "knowledge" && n.knowledge_category) bits.push(`分类：${esc(n.knowledge_category)}`);
+  return bits.length ? `<div class="extra">${bits.join(" · ")}</div>` : "";
 }
 
 function bindCards() {
@@ -208,7 +224,9 @@ async function renderSettings() {
         <p class="muted">所有记录只保存在本机。Google Drive 同步在第三期加入。</p>
         <p class="muted">取词失败时，同目录下的 <code>capture.log</code> 记录了每次取词的步骤（不含选中的正文），把相关几行发给开发者即可定位原因。</p>
       </section>
+      <div id="settings-extra"></div>
     </div>`;
+  renderSettingsExtra(document.getElementById("settings-extra"));
 
   const box = document.getElementById("hk");
   const msg = document.getElementById("hk-msg");
@@ -275,9 +293,14 @@ async function renderSettings() {
 
 listen("notes-changed", () => {
   refreshCounts();
-  if (state.view !== "settings") loadNotes();
+  // 回顾、待办页自己负责刷新，避免打断正在填写的内容
+  if (NOTE_VIEWS.includes(state.view)) loadNotes();
 });
-listen("navigate", (ev) => setView(ev.payload === "settings" ? "settings" : state.view === "settings" ? "all" : state.view));
+listen("navigate", (ev) => {
+  const p = ev.payload;
+  if (["settings", "review", "todos"].includes(p)) setView(p);
+  else setView(NOTE_VIEWS.includes(state.view) ? state.view : "all");
+});
 
 setView("all");
 refreshCounts();

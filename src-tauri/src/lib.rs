@@ -1,4 +1,7 @@
+mod ai;
 mod db;
+mod review;
+mod schedule;
 mod selection;
 
 use selection::Capture;
@@ -15,7 +18,7 @@ const DEFAULT_HOTKEY: &str = "Ctrl+Alt+KeyQ";
 const HOTKEY_KEY: &str = "hotkey";
 const AUTOSTART_ARG: &str = "--autostart";
 
-struct AppState {
+pub(crate) struct AppState {
     db: Mutex<rusqlite::Connection>,
     /// 当前生效的快捷键字符串（与设置中保存的一致）
     hotkey: Mutex<String>,
@@ -25,7 +28,7 @@ struct AppState {
     capturing: AtomicBool,
 }
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
 // ---------- 快捷键 ----------
 
@@ -100,7 +103,7 @@ fn show_capture(app: &AppHandle, cap: Capture) {
     let _ = win.set_focus();
 }
 
-fn show_main(app: &AppHandle, page: Option<&str>) {
+pub(crate) fn show_main(app: &AppHandle, page: Option<&str>) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -257,10 +260,12 @@ fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<bool> {
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开笔记本", true, None::<&str>)?;
+    let review = MenuItem::with_id(app, "review", "每周回顾", true, None::<&str>)?;
+    let todos = MenuItem::with_id(app, "todos", "下周待办", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &settings, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &review, &todos, &settings, &sep, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Synapse 笔记")
@@ -268,6 +273,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             "open" => show_main(app, Some("notes")),
+            "review" => show_main(app, Some("review")),
+            "todos" => show_main(app, Some("todos")),
             "settings" => show_main(app, Some("settings")),
             "quit" => app.exit(0),
             _ => {}
@@ -290,6 +297,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app, None);
         }))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART_ARG])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -306,6 +314,7 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("synapse.db"))?;
             let hotkey = db::get_setting(&conn, HOTKEY_KEY).unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
+            review::ensure_anchor(&conn);
 
             app.manage(AppState {
                 db: Mutex::new(conn),
@@ -332,6 +341,7 @@ pub fn run() {
             } else if !autostarted {
                 show_main(&handle, None);
             }
+            review::spawn_scheduler(handle.clone());
             Ok(())
         })
         .on_window_event(|win, ev| match ev {
@@ -358,6 +368,29 @@ pub fn run() {
             set_hotkey,
             pause_hotkey,
             set_autostart,
+            review::snooze_review,
+            review::get_review_state,
+            review::set_review_schedule,
+            review::review_items,
+            review::plan_inspiration,
+            review::keep_for_later,
+            review::archive_note,
+            review::set_done,
+            review::set_plan_text,
+            review::set_skill_tags,
+            review::set_knowledge_category,
+            review::all_tags,
+            review::all_knowledge_categories,
+            review::list_todos,
+            review::list_reviews,
+            review::begin_review,
+            review::complete_review,
+            review::ai_status,
+            review::ai_set_key,
+            review::ai_clear_key,
+            review::ai_suggest_tags,
+            review::ai_suggest_categories,
+            review::ai_summary,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Synapse 笔记失败");
