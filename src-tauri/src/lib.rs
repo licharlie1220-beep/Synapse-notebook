@@ -48,6 +48,8 @@ pub(crate) struct AppState {
     /// 旧笔记摘要补生成：中断标志与进度状态
     backfill_cancel: AtomicBool,
     backfill_state: Mutex<BackfillStatus>,
+    /// 历史笔记向量后台补算运行标志（防止重复启动）
+    embedding_running: AtomicBool,
 }
 
 pub(crate) type CmdResult<T> = Result<T, String>;
@@ -185,7 +187,7 @@ fn spawn_summarize(app: AppHandle, id: String, content: String) {
         let cfg = {
             let state = app.state::<AppState>();
             let conn = state.db.lock().unwrap();
-            if !db::can_auto_summarize(&conn, &id, &content) {
+            if !db::get_auto_summarize(&conn) || !db::can_auto_summarize(&conn, &id, &content) {
                 return;
             }
             review::ai_config(&conn)
@@ -510,6 +512,11 @@ fn stop_summary_backfill(state: State<AppState>) {
 }
 
 #[tauri::command]
+fn set_auto_summarize(state: State<AppState>, enabled: bool) -> CmdResult<bool> {
+    db::set_auto_summarize(&state.db.lock().unwrap(), enabled)
+}
+
+#[tauri::command]
 fn get_focus(state: State<AppState>) -> String {
     db::get_focus(&state.db.lock().unwrap())
 }
@@ -761,6 +768,7 @@ pub fn run() {
                 capturing: AtomicBool::new(false),
                 backfill_cancel: AtomicBool::new(false),
                 backfill_state: Mutex::new(BackfillStatus::default()),
+                embedding_running: AtomicBool::new(false),
             });
 
             build_tray(&handle)?;
@@ -821,6 +829,7 @@ pub fn run() {
             set_starred,
             set_note_text,
             set_note_summary,
+            set_auto_summarize,
             summary_backfill_status,
             start_summary_backfill,
             stop_summary_backfill,

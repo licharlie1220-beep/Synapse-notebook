@@ -117,11 +117,16 @@ async function renderNotesShell() {
         <option value="focus" ${!hasFocus() ? "disabled" : ""} ${curSort === "focus" ? "selected" : ""}>${hasFocus() ? "与主攻方向相关" : "与主攻方向相关（未填）"}</option>
       </select>
     </div>
+    <div id="rel-status" class="rv-note" hidden></div>
     <div id="pinq"></div>
     <div id="list"></div>`;
   document.getElementById("sort-mode").addEventListener("change", (e) => {
     state.sort = e.target.value;
     try { localStorage.setItem(SORT_KEY, state.sort); } catch (_) {}
+    if (state.sort !== "focus") {
+      const rel = document.getElementById("rel-status");
+      if (rel) rel.hidden = true;
+    }
     loadNotes();
   });
   const input = document.getElementById("search");
@@ -689,6 +694,26 @@ listen("focus-changed", (ev) => {
   state.focus = ev.payload || "";
   updateSortControl();
   if (NOTE_VIEWS.includes(state.view) && state.sort === "focus") loadNotes();
+});
+listen("embeddings-progress", (ev) => {
+  const { running, done, total, error } = ev.payload || {};
+  const el = document.getElementById("rel-status");
+  if (el && NOTE_VIEWS.includes(state.view) && effectiveSort() === "focus") {
+    if (running) {
+      el.hidden = false;
+      el.className = "rv-note";
+      el.textContent = `正在为历史笔记计算语义向量（${done}/${total}），先按已有数据展示，完成后自动更新…`;
+    } else if (error) {
+      el.hidden = false;
+      el.className = "rv-note msg err";
+      el.textContent = `部分笔记向量计算中断（已保存 ${done}/${total} 条进度，下次会从断点继续）：${error}`;
+    } else {
+      el.hidden = true;
+    }
+  }
+  if (!running && !error && total > 0 && done >= total && NOTE_VIEWS.includes(state.view) && effectiveSort() === "focus") {
+    loadNotes();
+  }
 });
 listen("navigate", (ev) => {
   const p = ev.payload;

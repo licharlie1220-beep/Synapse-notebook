@@ -20,6 +20,7 @@ pub const ACTION_FULL: &str = "ACTION_FULL";
 /// 原文超过 100 字才生成 AI 摘要。
 pub const SUMMARY_MIN_CHARS: usize = 100;
 pub const K_FOCUS: &str = "focus_text";
+pub const K_AUTO_SUMMARIZE: &str = "ai_auto_summarize";
 const K_FOCUS_UPDATED: &str = "focus_updated_at";
 const K_FOCUS_EMBED_TEXT: &str = "focus_embed_text";
 const K_FOCUS_EMBED_MODEL: &str = "focus_embed_model";
@@ -449,6 +450,15 @@ pub fn notes_missing_summary(conn: &Connection) -> Result<Vec<(String, String)>,
     Ok(out)
 }
 
+pub fn get_auto_summarize(conn: &Connection) -> bool {
+    !matches!(get_setting(conn, K_AUTO_SUMMARIZE).as_deref(), Some("0" | "false"))
+}
+
+pub fn set_auto_summarize(conn: &Connection, enabled: bool) -> Result<bool, String> {
+    set_setting(conn, K_AUTO_SUMMARIZE, if enabled { "1" } else { "0" })?;
+    Ok(enabled)
+}
+
 pub fn get_focus(conn: &Connection) -> String {
     get_setting(conn, K_FOCUS).unwrap_or_default()
 }
@@ -746,6 +756,7 @@ pub fn list_reviews(conn: &Connection, limit: i64) -> Result<Vec<Review>, String
 
 // ---------- 第三期：技能检索 ----------
 
+#[derive(Clone)]
 pub struct SkillRow {
     pub note: Note,
     pub embedding: Option<Vec<u8>>,
@@ -869,6 +880,9 @@ pub fn export_all(conn: &Connection) -> Result<serde_json::Value, String> {
     if let Some(ts) = get_setting(conn, K_FOCUS_UPDATED).and_then(|s| s.parse::<i64>().ok()) {
         settings.insert(K_FOCUS_UPDATED.into(), ts.into());
     }
+    if let Some(v) = get_setting(conn, K_AUTO_SUMMARIZE) {
+        settings.insert(K_AUTO_SUMMARIZE.into(), v.into());
+    }
     Ok(serde_json::json!({
         "format": "synapse-notebook-backup",
         "version": 1,
@@ -991,6 +1005,19 @@ pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result
                 )
                 .map_err(|e| e.to_string())?;
             }
+        }
+    }
+    if let Some(remote_auto) = backup["settings"][K_AUTO_SUMMARIZE].as_str() {
+        let local_auto: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [K_AUTO_SUMMARIZE], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if local_auto.is_none() {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params![K_AUTO_SUMMARIZE, remote_auto],
+            )
+            .map_err(|e| e.to_string())?;
         }
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -1145,7 +1172,7 @@ mod tests {
 
     #[test]
     fn backup_roundtrip_and_merge() {
-        let mut a = mem();
+        let a = mem();
         let k = add(&a, "knowledge", "知识");
         set_knowledge_category(&a, &k.id, "数据库").unwrap();
         let gone = add(&a, "skill", "删掉的");
@@ -1401,6 +1428,10 @@ mod tests {
     #[test]
     fn focus_cache_and_backup_05_06_compat() {
         let a = mem();
+        assert!(get_auto_summarize(&a));
+        set_auto_summarize(&a, false).unwrap();
+        assert!(!get_auto_summarize(&a));
+
         set_focus(&a, "  Rust 桌面效率工具  ").unwrap();
         assert_eq!(get_focus(&a), "Rust 桌面效率工具");
 
@@ -1418,12 +1449,14 @@ mod tests {
         // 0.5 兼容检查：顶层仍保留 notes / reviews 数组，多出的 settings 顶层键不影响旧版读取
         assert!(backup_06["notes"].is_array() && backup_06["reviews"].is_array());
         assert_eq!(backup_06["settings"][K_FOCUS], "Rust 桌面效率工具");
+        assert_eq!(backup_06["settings"][K_AUTO_SUMMARIZE], "0");
 
-        // 0.6 恢复 0.6 备份：包含 ai_summary 与主攻方向
+        // 0.6 恢复 0.6 备份：包含 ai_summary、主攻方向与自动摘要开关
         let mut b = mem();
         assert_eq!(import_merge(&mut b, &backup_06).unwrap().inserted, 1);
         assert_eq!(get_note(&b, &n.id).unwrap().unwrap().ai_summary.as_deref(), Some("核心摘要"));
         assert_eq!(get_focus(&b), "Rust 桌面效率工具");
+        assert!(!get_auto_summarize(&b));
 
         // 本机改了更新的主攻方向后，导入较旧备份不会倒退覆盖
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1442,6 +1475,7 @@ mod tests {
         assert_eq!(import_merge(&mut c2, &backup_05).unwrap().inserted, 1);
         assert_eq!(get_note(&c2, "from-05").unwrap().unwrap().ai_summary, None);
         assert_eq!(get_focus(&c2), "");
+        assert!(get_auto_summarize(&c2));
     }
 
     #[test]

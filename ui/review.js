@@ -471,9 +471,17 @@ function renderAiSection(sec, ai, pick) {
     <ul class="tips">
       ${help.tips.map((t) => `<li>${t}</li>`).join("")}
       <li>密钥保存在 Windows 凭据管理器，不写入数据文件，也不会进备份。</li>
-      <li>采集超过 100 字的笔记会在后台自动生成一句话摘要（只发正文，不发来源窗口标题）；点 AI 建议、找技能或按主攻方向排序时，相关笔记内容也会发送给所选 AI 服务。介意的话不要配置。</li>
+      <li>开启“自动生成摘要”时，超过 100 字的正文会在后台发送给当前 AI 服务（不发来源窗口标题）；关闭后仅在你手动点击时发送。</li>
     </ul>
-    ${isCurrent && ai.configured ? `<div class="ai-backfill" id="ai-backfill"></div>` : ""}`;
+    ${isCurrent && ai.configured ? `
+      <div class="ai-backfill">
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+          <input type="checkbox" id="ai-auto-sum" ${ai.auto_summarize ? "checked" : ""} />
+          <span>采集或修改超过 100 字的笔记时，自动在后台生成摘要</span>
+          <span class="msg" id="ai-auto-msg" style="margin-top:0"></span>
+        </label>
+        <div id="ai-backfill"></div>
+      </div>` : ""}`;
   const sel = document.getElementById("ai-provider");
   sel.value = id;
   sel.addEventListener("change", () => renderAiSection(sec, ai, sel.value));
@@ -507,6 +515,20 @@ function renderAiSection(sec, ai, pick) {
       const st = await invoke("get_review_state");
       renderAiSection(sec, st.ai, id);
     } catch (err) { document.getElementById("ai-msg2").textContent = String(err); }
+  });
+  document.getElementById("ai-auto-sum")?.addEventListener("change", async (e) => {
+    const m = document.getElementById("ai-auto-msg");
+    try {
+      const on = await invoke("set_auto_summarize", { enabled: e.target.checked });
+      ai.auto_summarize = on;
+      e.target.checked = on;
+      m.className = "msg ok";
+      m.textContent = on ? "已开启" : "已关闭";
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      m.className = "msg err";
+      m.textContent = String(err);
+    }
   });
   if (isCurrent && ai.configured) refreshBackfillBox();
 }
