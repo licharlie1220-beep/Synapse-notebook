@@ -9,11 +9,11 @@ async function renderSkills(autoQuery) {
   if (autoQuery) sk.query = autoQuery;
   main.innerHTML = `
     <div class="rv">
-      <h2>找技能</h2>
+      <h2 class="page-title">找技能</h2>
       <p class="muted">描述你接下来要做的任务，从收集的技能里找出相关的，挑选后复制给 AI 或自己参考。也可以在任何输入框里选中任务描述，按检索快捷键直接来到这里。</p>
-      <textarea id="sk-q" rows="4" style="width:100%" placeholder="例如：做一个 Windows 托盘小工具，需要全局快捷键和本地数据库">${esc(sk.query)}</textarea>
+      <textarea id="sk-q" class="w-full" rows="4" placeholder="例如：做一个 Windows 托盘小工具，需要全局快捷键和本地数据库">${esc(sk.query)}</textarea>
       <div class="edit-row">
-        <span class="muted" id="sk-mode" style="flex:1"></span>
+        <span class="muted grow" id="sk-mode"></span>
         <button class="primary" id="sk-go">检索（Ctrl+Enter）</button>
       </div>
       <div id="sk-results"></div>
@@ -65,16 +65,16 @@ function renderSkillResults() {
       <label class="card sk-hit" data-id="${h.note.id}">
         <div class="todo-row">
           <input type="checkbox" ${sk.selected.has(h.note.id) ? "checked" : ""} />
-          <div style="flex:1">
+          <div class="grow">
             <div class="content clamp">${esc(h.note.content)}</div>
             ${h.note.note ? `<div class="remark">${esc(h.note.note)}</div>` : ""}
             <div class="extra">${h.note.tags.map((t) => `#${esc(t)}`).join(" ")}</div>
-            <div class="muted" style="font-size:12px;margin-top:4px">匹配：${esc(h.reasons.join("；"))}</div>
+            <div class="why-match">匹配：${esc(h.reasons.join("；"))}</div>
           </div>
         </div>
       </label>`).join("")}
     <div class="sk-bar">
-      <span id="sk-count" class="muted" style="flex:1"></span>
+      <span id="sk-count" class="muted grow"></span>
       <button id="sk-copy" class="primary">复制选中的技能</button>
     </div>`;
   const update = () => {
@@ -168,13 +168,17 @@ async function renderPhase3Settings(el) {
     el.innerHTML = `<section><div class="msg err">读取设置失败：${esc(e)}</div></section>`;
     return;
   }
-  el.innerHTML = `
+  // 检索快捷键紧挨着采集快捷键显示（设置页里预留了 #search-hk）；找不到位置时放在备份前面
+  const hkHtml = `
     <section>
       <h2>检索快捷键</h2>
       <p class="muted">在任何输入框里（比如 AI 对话框）选中你写的任务描述，按下它，直接在“找技能”里检索。</p>
       <div class="hotkey-box" id="hk2" tabindex="0">${esc(prettyHotkey(s.search_hotkey))}</div>
       <div class="msg" id="hk2-msg">点击上面的框，然后按下新的组合键。Esc 取消。</div>
-    </section>
+    </section>`;
+  const hkSlot = document.getElementById("search-hk");
+  if (hkSlot) hkSlot.innerHTML = hkHtml;
+  el.innerHTML = `${hkSlot ? "" : hkHtml}
     <section>
       <h2>云端备份</h2>
       ${b.dir
@@ -185,7 +189,7 @@ async function renderPhase3Settings(el) {
       <div class="edit-row">
         <button class="${b.dir ? "" : "primary"}" id="bk-choose">${b.dir ? "换个文件夹" : "选择备份文件夹"}</button>
         ${b.dir ? `<button class="primary" id="bk-now">立即备份</button><button id="bk-restore">从备份恢复</button><button class="danger" id="bk-off">停止备份</button>` : ""}
-        <span class="msg" id="bk-msg" style="flex:1"></span>
+        <span class="msg grow" id="bk-msg"></span>
       </div>
       <ul class="tips">
         <li>想备份到 Google Drive：安装 Google Drive 桌面版，登录后在这里选择它的同步文件夹（通常是“我的云端硬盘”），程序写进去的备份会自动上传。OneDrive、坚果云等同理。</li>

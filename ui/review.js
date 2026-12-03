@@ -48,9 +48,9 @@ async function renderReview() {
       : `下次计划时间：${fmtDue(st.next_due)}。也可以现在提前做。`;
   main.innerHTML = `
     <div class="rv">
-      <div class="rv-head">
+      <div class="page-head">
         <div>
-          <h2>每周回顾</h2>
+          <h2 class="page-title">每周回顾</h2>
           <div class="muted">${status}</div>
           <div class="muted">灵感会排进下周：<b>${esc(st.target_week)}</b>（${esc(st.target_range)}）</div>
         </div>
@@ -133,7 +133,7 @@ function renderInspirations(body) {
         ${n.note ? `<div class="remark">${esc(n.note)}</div>` : ""}
         ${srcLine(n)}
         <div class="edit-row">
-          <input data-f="plan" placeholder="排期，例如：周三晚上 / 周末上午" value="${esc(n.status === "planned" ? n.plan_text || "" : "")}" style="flex:1" />
+          <input data-f="plan" placeholder="排期，例如：周三晚上 / 周末上午" value="${esc(n.status === "planned" ? n.plan_text || "" : "")}" />
           <button class="primary" data-act="plan">排进下周</button>
           <button data-act="promote" title="放进主窗口顶部的置顶区，不进下周待办">升为就办</button>
           <button data-act="keep">先留着</button>
@@ -171,9 +171,9 @@ function renderClassify(body, cat) {
     : "给每条知识选一个分类。第三期会按分类归档到 Google Drive。";
   body.innerHTML = `
     <p class="muted">${hint}</p>
-    <div class="edit-row" style="margin-bottom:10px">
+    <div class="edit-row spaced">
       ${rv.state.ai.configured ? `<button id="ai-suggest">AI 建议${isSkill ? "标签" : "分类"}</button>` : ""}
-      <span class="msg" id="ai-msg" style="flex:1"></span>
+      <span class="msg grow" id="ai-msg"></span>
       <button class="primary" id="save-all">保存已填写的</button>
     </div>
     <datalist id="opts">${options.map((o) => `<option value="${esc(o)}"></option>`).join("")}</datalist>
@@ -184,7 +184,7 @@ function renderClassify(body, cat) {
         ${n.note ? `<div class="remark">${esc(n.note)}</div>` : ""}
         ${srcLine(n)}
         <div class="edit-row">
-          <input data-f="val" list="opts" placeholder="${isSkill ? "标签，如：前端开发, 写周报" : "分类，如：数据库"}" value="${esc(isSkill ? (n.tags || []).join(", ") : n.knowledge_category || "")}" style="flex:1" />
+          <input data-f="val" list="opts" placeholder="${isSkill ? "标签，如：前端开发, 写周报" : "分类，如：数据库"}" value="${esc(isSkill ? (n.tags || []).join(", ") : n.knowledge_category || "")}" />
           <button data-act="save">保存</button>
         </div>
         <div class="msg err" data-f="err"></div>
@@ -269,10 +269,10 @@ async function renderFinish(body) {
         <ul class="handled">${rows.map(([c, o]) => `<li><span class="muted">${esc(o)}</span> · ${esc(c.slice(0, 80))}${c.length > 80 ? "…" : ""}</li>`).join("")}</ul>
       </div>`).join("")}
     <h3>本周小结</h3>
-    <textarea id="summary" rows="6" style="width:100%" placeholder="写几句这周的收获和下周的打算（可选）">${esc(rv.review.summary || "")}</textarea>
+    <textarea id="summary" class="w-full" rows="6" placeholder="写几句这周的收获和下周的打算（可选）">${esc(rv.review.summary || "")}</textarea>
     <div class="edit-row">
       ${rv.state.ai.configured ? `<button id="ai-summary">AI 生成小结</button>` : ""}
-      <span class="msg" id="sum-msg" style="flex:1"></span>
+      <span class="msg grow" id="sum-msg"></span>
       <button class="primary" id="finish">完成回顾</button>
     </div>`;
   document.getElementById("ai-summary")?.addEventListener("click", async (e) => {
@@ -316,7 +316,7 @@ async function renderHistory() {
     el.innerHTML = `<h3>往期回顾</h3>` + list.map((r) => `
       <details class="card">
         <summary>${esc(r.period)} · 排期 ${r.stats.planned ?? 0}${r.stats.promoted ? ` · 就办 ${r.stats.promoted}` : ""} · 技能 ${r.stats.skills ?? 0} · 知识 ${r.stats.knowledge ?? 0}</summary>
-        <div class="content" style="margin-top:6px">${esc(r.summary || "（没有写小结）")}</div>
+        <div class="content history-summary">${esc(r.summary || "（没有写小结）")}</div>
       </details>`).join("");
   } catch (e) {
     console.error(e);
@@ -340,6 +340,7 @@ async function renderTodos() {
   const byWeek = {};
   for (const t of todos) (byWeek[t.review_week || "未指定"] ||= []).push(t);
   main.innerHTML = `
+    <h2 class="page-title">下周待办</h2>
     <p class="muted">排期只是给自己的软计划，不会提醒。没完成的会在下次回顾时再拿出来。</p>
     ${Object.entries(byWeek).map(([week, items]) => `
       <h3>${esc(week)}${week === st.target_week ? "（下周）" : ""}</h3>
@@ -447,26 +448,26 @@ function renderAiSection(sec, ai, pick) {
   sec.innerHTML = `
     <h2>AI 助手（可选）</h2>
     <div class="edit-row">
-      <select id="ai-provider" style="min-width:220px">
+      <select id="ai-provider">
         <option value="gemini">Gemini（Google）</option>
         <option value="deepseek">DeepSeek</option>
         <option value="openai">其他 OpenAI 兼容服务</option>
       </select>
-      <span class="muted" style="flex:1">${status}</span>
+      <span class="muted grow">${status}</span>
     </div>
     ${id === "openai" ? `
     <div class="edit-row">
-      <input id="ai-base" placeholder="接口地址，如 https://dashscope.aliyuncs.com/compatible-mode/v1" value="${esc(p.base_url)}" style="flex:1" />
+      <input id="ai-base" placeholder="接口地址，如 https://dashscope.aliyuncs.com/compatible-mode/v1" value="${esc(p.base_url)}" />
     </div>` : ""}
     <div class="edit-row">
-      <input id="ai-key" type="password" placeholder="${p.configured ? "已保存（留空则不修改）" : help.keyHint}" style="flex:1" autocomplete="off" />
-      <input id="ai-model" placeholder="模型" value="${esc(p.model)}" style="width:170px" />
-      ${id === "openai" ? `<input id="ai-embed" placeholder="向量模型（可选）" value="${esc(p.embed_model)}" style="width:170px" />` : ""}
+      <input id="ai-key" type="password" placeholder="${p.configured ? "已保存（留空则不修改）" : help.keyHint}" autocomplete="off" />
+      <input id="ai-model" class="ai-model" placeholder="模型" value="${esc(p.model)}" />
+      ${id === "openai" ? `<input id="ai-embed" placeholder="向量模型（可选）" class="ai-model" value="${esc(p.embed_model)}" />` : ""}
     </div>
     <div class="edit-row">
       <button class="primary" id="ai-save">${isCurrent && ai.configured ? "测试并保存" : "测试并使用"}</button>
       ${p.configured ? `<button class="danger" id="ai-clear">删除密钥</button>` : ""}
-      <span class="msg" id="ai-msg2" style="flex:1"></span>
+      <span class="msg grow" id="ai-msg2"></span>
     </div>
     <ul class="tips">
       ${help.tips.map((t) => `<li>${t}</li>`).join("")}
@@ -476,10 +477,10 @@ function renderAiSection(sec, ai, pick) {
     </ul>
     ${isCurrent && ai.configured ? `
       <div class="ai-backfill">
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+        <label>
           <input type="checkbox" id="ai-auto-sum" ${ai.auto_summarize ? "checked" : ""} />
           <span>采集或修改超过 100 字的笔记时，自动在后台生成摘要</span>
-          <span class="msg" id="ai-auto-msg" style="margin-top:0"></span>
+          <span class="msg row-msg" id="ai-auto-msg"></span>
         </label>
         <div id="ai-backfill"></div>
       </div>` : ""}`;
@@ -566,11 +567,11 @@ async function refreshBackfillBox(progressOverride) {
       : "所有超过 100 字的笔记均已有摘要。";
   }
   box.innerHTML = `
-    <div class="edit-row" style="margin-top:0">
+    <div class="edit-row flush">
       ${st.running
         ? `<button id="bf-stop">中断补生成</button>`
         : `<button id="bf-start" ${st.eligible ? "" : "disabled"}>为旧笔记补生成摘要${st.eligible ? `（${st.eligible}）` : ""}</button>`}
-      <span class="${cls}" style="flex:1;margin-top:0">${esc(msg)}</span>
+      <span class="${cls} grow row-msg">${esc(msg)}</span>
     </div>
     ${st.running ? `<div class="bf-progress"><i style="width:${pct}%"></i></div>` : ""}`;
   document.getElementById("bf-start")?.addEventListener("click", async (e) => {
