@@ -76,6 +76,21 @@ pub fn write_backup(dir: &Path, export: &serde_json::Value, knowledge: &std::col
     for d in [&root, &kn, &hist] {
         fs::create_dir_all(d).map_err(|e| format!("无法创建 {}：{e}", d.display()))?;
     }
+    // 防线：本机一条笔记都没有（例如数据被误删、刚重装），而已有备份里有笔记时，不覆盖它。
+    // 否则每天的自动备份会在 30 秒内用空数据把唯一的备份冲掉。
+    let local_empty = export["notes"].as_array().map(|a| a.is_empty()).unwrap_or(true);
+    if local_empty {
+        let existing = fs::read(root.join(BACKUP_NAME))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["notes"].as_array().map(|a| a.len()))
+            .unwrap_or(0);
+        if existing > 0 {
+            return Err(format!(
+                "本机还没有任何笔记，而备份里有 {existing} 条。为避免覆盖，本次没有备份。如需找回，请点“从备份恢复”。"
+            ));
+        }
+    }
     let data = serde_json::to_vec_pretty(export).map_err(|e| e.to_string())?;
     write_atomic(&root.join(BACKUP_NAME), &data).map_err(|e| format!("写入备份失败：{e}"))?;
     write_atomic(&hist.join(format!("备份-{}.json", now.format("%Y-%m-%d"))), &data).map_err(|e| format!("写入历史备份失败：{e}"))?;
@@ -241,6 +256,28 @@ pub async fn backup_restore(app: AppHandle) -> CmdResult<db::ImportResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_local_never_overwrites_nonempty_backup() {
+        let dir = std::env::temp_dir().join(format!("synapse-guard-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let full = serde_json::json!({"format": "synapse-notebook-backup", "notes": [{"id": "a"}], "reviews": []});
+        let empty = serde_json::json!({"format": "synapse-notebook-backup", "notes": [], "reviews": []});
+        let kn = Default::default();
+        // 没有旧备份时，空库也可以写（新用户第一次备份）
+        let fresh = dir.join("fresh");
+        fs::create_dir_all(&fresh).unwrap();
+        assert!(write_backup(&fresh, &empty, &kn, now).is_ok());
+        // 已有非空备份时，空库被拒绝，原文件不变
+        write_backup(&dir, &full, &kn, now).unwrap();
+        let err = write_backup(&dir, &empty, &kn, now).unwrap_err();
+        assert!(err.contains("没有备份"));
+        let kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join(ROOT_NAME).join(BACKUP_NAME)).unwrap()).unwrap();
+        assert_eq!(kept["notes"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn note(content: &str, cat: &str) -> db::Note {
         db::Note {

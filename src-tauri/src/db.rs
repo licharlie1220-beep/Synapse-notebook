@@ -138,8 +138,28 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    backup_before_migrate(&conn, path);
     migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// 升级数据库结构之前，在同目录留一份完整副本：synapse.db.before-v{N}.bak（N 为升级前的版本）。
+/// 每个版本只留一份；失败不影响启动。
+fn backup_before_migrate(conn: &Connection, path: &Path) {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+    if current == 0 || current as usize >= MIGRATIONS.len() {
+        return; // 新库或已是最新，不需要
+    }
+    let name = format!(
+        "{}.before-v{current}.bak",
+        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "synapse.db".into())
+    );
+    let target = path.with_file_name(name);
+    if target.exists() {
+        return;
+    }
+    // VACUUM INTO 会把 WAL 里尚未合并的内容一起写进副本
+    let _ = conn.execute("VACUUM INTO ?1", [target.to_string_lossy().to_string()]);
 }
 
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -1476,6 +1496,33 @@ mod tests {
         assert_eq!(get_note(&c2, "from-05").unwrap().unwrap().ai_summary, None);
         assert_eq!(get_focus(&c2), "");
         assert!(get_auto_summarize(&c2));
+    }
+
+    #[test]
+    fn copies_database_before_upgrading() {
+        let dir = std::env::temp_dir().join(format!("synapse-mig-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("synapse.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..4] {
+                c.execute_batch(sql).unwrap();
+            }
+            c.pragma_update(None, "user_version", 4).unwrap();
+            c.execute("INSERT INTO notes (id, category, content, created_at, updated_at) VALUES ('x','skill','旧',1,1)", []).unwrap();
+        }
+        let c = open(&path).unwrap();
+        assert!(get_note(&c, "x").unwrap().is_some());
+        let bak = dir.join("synapse.db.before-v4.bak");
+        assert!(bak.exists());
+        let b = Connection::open(&bak).unwrap();
+        let n: i64 = b.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop(c);
+        // 已是最新版本时再打开，不会多出副本
+        let _ = open(&path).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".bak")).count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

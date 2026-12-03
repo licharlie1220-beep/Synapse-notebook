@@ -42,9 +42,19 @@
   !insertmacro SYNAPSE_MOVE_EXE_ASIDE
 !macroend
 
+;卸载时永远不删笔记数据库（%APPDATA%\com.synapse.notebook）。
+; Tauri 卸载界面有个“删除应用程序数据”勾选框，勾上会把整个数据文件夹连同 synapse.db 一起永久删除，
+; 不进回收站。用户容易误以为它指“删除程序文件”（0.6.0 时就因此丢了全部笔记）。
+; 这里在卸载开始前把勾选状态清零：只清理 WebView 缓存（%LOCALAPPDATA% 下），笔记保留。
+; 确实想删除笔记，请手动删除 %APPDATA%\com.synapse.notebook 文件夹。
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro SYNAPSE_KILL_RUNNING
   !insertmacro SYNAPSE_MOVE_EXE_ASIDE
+  ${If} $DeleteAppDataCheckboxState = 1
+    SetShellVarContext current
+    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+  ${EndIf}
+  StrCpy $DeleteAppDataCheckboxState 0
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
