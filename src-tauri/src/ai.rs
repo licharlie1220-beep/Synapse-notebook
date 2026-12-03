@@ -338,6 +338,73 @@ pub fn weekly_summary(cfg: &Config, digest: &str) -> Result<String, String> {
     call(cfg, &prompt, None, "").map(|t| t.trim().to_string())
 }
 
+fn clean_summary(raw: &str) -> String {
+    let s = strip_fence(raw)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let s = s
+        .trim_start_matches(|c: char| matches!(c, '-' | '*' | '•' | '#'))
+        .trim();
+    let s = s
+        .strip_prefix("摘要：")
+        .or_else(|| s.strip_prefix("摘要:"))
+        .unwrap_or(s)
+        .trim();
+    let s = s
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」'))
+        .trim();
+    s.chars().take(80).collect()
+}
+
+/// 单条长摘录的一句话摘要。只发送摘录正文，不发送来源标题/应用，也不推测记录动机。
+pub fn summarize(cfg: &Config, content: &str) -> Result<String, String> {
+    let prompt = format!(
+        "请用中文为下面这段摘录写一句简短摘要（不超过 35 个字），直接点明核心信息，便于卡片首行快速扫读。\n\
+         不要推测用户的记录动机，不要加“摘要：”前缀或引号，只输出这一句话。\n\n{}",
+        truncate(content)
+    );
+    let text = call(cfg, &prompt, None, "")?;
+    Ok(clean_summary(&text))
+}
+
+/// 批量为旧长笔记补生成摘要（每批若干条，减少请求次数）。只发送摘录正文。
+pub fn summarize_batch(cfg: &Config, contents: &[&str]) -> Result<Vec<String>, String> {
+    if contents.is_empty() {
+        return Ok(vec![]);
+    }
+    if contents.len() == 1 {
+        return Ok(vec![summarize(cfg, contents[0])?]);
+    }
+    let block = contents
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("[{i}]\n{}", truncate(c)))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let prompt = format!(
+        "请用中文为下面每条摘录各写一句简短摘要（不超过 35 个字），直接点明核心信息，便于卡片首行快速扫读。\n\
+         不要推测用户的记录动机，不要加“摘要：”前缀或引号。\n\n摘录：\n{block}"
+    );
+    let schema = json!({
+        "type": "ARRAY",
+        "items": {
+            "type": "OBJECT",
+            "properties": {
+                "i": { "type": "INTEGER" },
+                "summary": { "type": "STRING" }
+            },
+            "required": ["i", "summary"]
+        }
+    });
+    let text = call(cfg, &prompt, Some(schema), r#"{"items":[{"i":0,"summary":"一句话摘要"}]}"#)?;
+    Ok(parse_indexed(&text, contents.len(), "summary")?
+        .into_iter()
+        .map(|v| clean_summary(v.as_str().unwrap_or("")))
+        .collect())
+}
+
 /// 计算向量。query = true 用于检索语句，false 用于被检索的技能。
 pub fn embed(cfg: &Config, texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
     let name = cfg.provider.name();
@@ -431,6 +498,13 @@ mod tests {
     fn parse_indexed_accepts_wrapped_object_and_fences() {
         let out = parse_indexed("```json\n{\"items\":[{\"i\":0,\"tags\":[\"a\"]}]}\n```", 1, "tags").unwrap();
         assert_eq!(out[0], json!(["a"]));
+    }
+
+    #[test]
+    fn clean_summary_strips_prefixes_quotes_and_multiline() {
+        assert_eq!(clean_summary("  摘要：“SQLite WAL 模式允许并发读写”\n多余第二行  "), "SQLite WAL 模式允许并发读写");
+        assert_eq!(clean_summary("- 「Rust 所有权规则」"), "Rust 所有权规则");
+        assert_eq!(clean_summary(&"字".repeat(120)).chars().count(), 80);
     }
 
     #[test]

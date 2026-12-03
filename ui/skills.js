@@ -239,6 +239,13 @@ async function renderPhase3Settings(el) {
       msg().className = "msg ok";
       msg().textContent = `恢复完成：新增 ${r.inserted} 条，更新 ${r.updated} 条，未变 ${r.skipped} 条。`;
       refreshCounts();
+      invoke("get_focus").then((f) => {
+        state.focus = f || "";
+        const fi = document.getElementById("focus-input");
+        const fc = document.getElementById("focus-clear");
+        if (fi) fi.value = state.focus;
+        if (fc) fc.hidden = !state.focus;
+      }).catch(() => {});
     } catch (err) { fail(btn, err); }
   });
   document.getElementById("bk-off")?.addEventListener("click", async (e) => {

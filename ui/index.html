@@ -86,6 +86,21 @@
     .star { padding: 0 6px !important; font-size: 15px !important; line-height: 1.2; }
     .star.on { color: #d9a425 !important; }
     .toolbar button.on { border-color: var(--accent); color: var(--accent); }
+    .toolbar .sort-select { min-width: 148px; }
+    .sum-row { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+    .ai-summary { flex: 1; font-weight: 600; color: var(--text); line-height: 1.45; cursor: pointer; word-break: break-word; }
+    .sum-act { padding: 1px 6px !important; font-size: 12px !important; color: var(--muted); background: transparent; border-color: transparent; opacity: 0; transition: opacity .15s; flex: none; }
+    .card:hover .sum-act, .sum-act:focus-visible { opacity: 1; }
+    .sum-act:hover { background: var(--line); color: var(--text); }
+    .sum-edit-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .sum-edit-row input { flex: 1; font-size: 13px; }
+    .sum-edit-row button { padding: 4px 10px; font-size: 12px; }
+    .card .content.clamp-2 { -webkit-line-clamp: 2; font-size: 13.5px; color: var(--muted); }
+    .rel-meter { width: 34px; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden; display: inline-block; flex: none; }
+    .rel-meter i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+    .ai-backfill { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .bf-progress { height: 5px; border-radius: 999px; background: var(--line); overflow: hidden; margin-top: 8px; max-width: 320px; }
+    .bf-progress i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
     code { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
   </style>
 </head>

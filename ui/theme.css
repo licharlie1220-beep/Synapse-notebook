@@ -81,6 +81,7 @@ html[data-theme] .badge-due { border-radius: 999px; padding: 0 8px; }
 html[data-theme] main { background: var(--main-bg); padding: 22px 26px; }
 html[data-theme] .toolbar { top: -22px; padding: 6px 0 10px; background: var(--bar-bg); backdrop-filter: blur(14px); margin: 0 -8px 14px; padding-left: 8px; padding-right: 8px; border-radius: 0 0 14px 14px; }
 html[data-theme] .toolbar input { padding: 10px 16px; border-radius: 12px; box-shadow: var(--shadow-sm); }
+html[data-theme] .toolbar .sort-select { padding: 8px 12px; border-radius: 12px; box-shadow: var(--shadow-sm); }
 html[data-theme] .card { border-radius: var(--radius); border: 1px solid var(--card-line); background: var(--panel); box-shadow: var(--shadow); padding: 16px 18px; margin-bottom: 12px; backdrop-filter: blur(14px); position: relative; transition: box-shadow .2s, transform .2s; }
 html[data-theme] .card::before { content: ""; position: absolute; left: -1px; top: 16px; bottom: 16px; width: 3px; border-radius: 0 3px 3px 0; background: var(--card-mark, transparent); }
 html[data-theme] .card:hover { box-shadow: var(--shadow-hover); }
@@ -88,6 +89,13 @@ html[data-theme] .card:has(.badge.inspiration) { --card-mark: var(--c-inspiratio
 html[data-theme] .card:has(.badge.skill) { --card-mark: var(--c-skill); }
 html[data-theme] .card:has(.badge.knowledge) { --card-mark: var(--c-knowledge); }
 html[data-theme] .card:has(.badge.action) { --card-mark: var(--c-action); }
+html[data-theme] .card .content.clamp-2 { color: color-mix(in srgb, var(--text) 72%, var(--muted)); }
+html[data-theme] .card .sum-act { border-radius: 8px; }
+html[data-theme] .card .sum-act:hover { background: var(--remark-bg); }
+html[data-theme] .card .sum-act.danger:hover { color: var(--danger); }
+html[data-theme] .rel-meter { background: color-mix(in srgb, var(--accent) 14%, var(--line)); }
+html[data-theme] .bf-progress { background: var(--remark-bg); }
+html[data-theme] .bf-progress i { background: var(--grad); }
 html[data-theme] .card .meta button { border-radius: 8px; background: transparent; border-color: transparent; color: var(--muted); }
 html[data-theme] .card .meta button:hover { background: var(--remark-bg); color: var(--text); }
 html[data-theme] .card .meta button.danger:hover { color: var(--danger); }

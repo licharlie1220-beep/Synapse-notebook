@@ -23,6 +23,16 @@ const DEFAULT_SEARCH_HOTKEY: &str = "Ctrl+Alt+KeyS";
 const SEARCH_HOTKEY_KEY: &str = "search_hotkey";
 const AUTOSTART_ARG: &str = "--autostart";
 
+#[derive(Serialize, Clone, Default)]
+struct BackfillStatus {
+    running: bool,
+    done: usize,
+    total: usize,
+    enriched: usize,
+    stopped: bool,
+    error: Option<String>,
+}
+
 pub(crate) struct AppState {
     db: Mutex<rusqlite::Connection>,
     /// 当前生效的快捷键字符串（与设置中保存的一致）
@@ -35,6 +45,9 @@ pub(crate) struct AppState {
     /// 检索快捷键取到的任务描述，主窗口加载时来取
     pending_query: Mutex<Option<String>>,
     capturing: AtomicBool,
+    /// 旧笔记摘要补生成：中断标志与进度状态
+    backfill_cancel: AtomicBool,
+    backfill_state: Mutex<BackfillStatus>,
 }
 
 pub(crate) type CmdResult<T> = Result<T, String>;
@@ -154,6 +167,49 @@ fn notify_changed(app: &AppHandle) {
     let _ = app.emit_to("main", "notes-changed", ());
 }
 
+/// 摘要就绪后只通知替换单张卡片，不发 notes-changed，避免列表重载和滚动跳动。
+fn emit_note_enriched(app: &AppHandle, id: &str, summary: &str) {
+    let _ = app.emit_to(
+        "main",
+        "note-enriched",
+        serde_json::json!({ "id": id, "ai_summary": summary }),
+    );
+}
+
+/// 后台异步生成单条长笔记摘要：不持锁调网络，失败静默记日志。
+fn spawn_summarize(app: AppHandle, id: String, content: String) {
+    if !db::needs_summary(&content) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let cfg = {
+            let state = app.state::<AppState>();
+            let conn = state.db.lock().unwrap();
+            if !db::can_auto_summarize(&conn, &id, &content) {
+                return;
+            }
+            review::ai_config(&conn)
+        };
+        let Some(cfg) = cfg.filter(|c| !c.model.trim().is_empty()) else {
+            return;
+        };
+        match ai::summarize(&cfg, &content) {
+            Ok(summary) if !summary.is_empty() => {
+                let wrote = {
+                    let state = app.state::<AppState>();
+                    let conn = state.db.lock().unwrap();
+                    db::set_ai_summary_auto(&conn, &id, &content, &summary).unwrap_or(false)
+                };
+                if wrote {
+                    emit_note_enriched(&app, &id, &summary);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("后台生成长文摘要失败 ({id})：{e}"),
+        }
+    });
+}
+
 // ---------- 命令：笔记 ----------
 
 #[tauri::command]
@@ -181,17 +237,29 @@ fn save_note(
     };
     *state.pending.lock().unwrap() = None;
     notify_changed(&app);
+    spawn_summarize(app, note.id.clone(), note.content.clone());
     Ok(note)
 }
 
 #[tauri::command]
-fn list_notes(
-    state: State<AppState>,
+async fn list_notes(
+    app: AppHandle,
     category: Option<String>,
     query: Option<String>,
     starred_first: Option<bool>,
+    sort: Option<String>,
 ) -> CmdResult<Vec<db::Note>> {
-    db::list_notes(&state.db.lock().unwrap(), category.as_deref(), query.as_deref(), starred_first.unwrap_or(false))
+    if sort.as_deref() == Some("focus") {
+        return tauri::async_runtime::spawn_blocking(move || {
+            skills::list_by_focus(&app, category.as_deref(), query.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let starred = sort.as_deref() == Some("star") || starred_first.unwrap_or(false);
+    let state = app.state::<AppState>();
+    let conn = state.db.lock().unwrap();
+    db::list_notes(&conn, category.as_deref(), query.as_deref(), starred)
 }
 
 // ---------- 命令：下一个就办、星标、动机（0.5） ----------
@@ -247,6 +315,213 @@ fn set_note_text(state: State<AppState>, id: String, note: String) -> CmdResult<
 }
 
 #[tauri::command]
+fn set_note_summary(state: State<AppState>, id: String, summary: String) -> CmdResult<db::Note> {
+    // 就地更新或清除单张卡片的摘要，不发 notes-changed
+    db::set_ai_summary_manual(&state.db.lock().unwrap(), &id, &summary)
+}
+
+// ---------- 命令：长文摘要补生成与主攻方向（0.6） ----------
+
+const BACKFILL_BATCH: usize = 5;
+
+#[derive(Serialize)]
+struct BackfillView {
+    running: bool,
+    done: usize,
+    total: usize,
+    enriched: usize,
+    stopped: bool,
+    error: Option<String>,
+    eligible: usize,
+}
+
+#[tauri::command]
+fn summary_backfill_status(state: State<AppState>) -> CmdResult<BackfillView> {
+    let st = state.backfill_state.lock().unwrap().clone();
+    let eligible = db::notes_missing_summary(&state.db.lock().unwrap())?.len();
+    Ok(BackfillView {
+        running: st.running,
+        done: st.done,
+        total: st.total,
+        enriched: st.enriched,
+        stopped: st.stopped,
+        error: st.error,
+        eligible,
+    })
+}
+
+fn emit_backfill_progress(app: &AppHandle, st: &BackfillStatus) {
+    let _ = app.emit_to("main", "summary-backfill-progress", st);
+}
+
+#[tauri::command]
+fn start_summary_backfill(app: AppHandle, state: State<AppState>) -> CmdResult<BackfillStatus> {
+    {
+        let cur = state.backfill_state.lock().unwrap();
+        if cur.running {
+            return Ok(cur.clone());
+        }
+    }
+    let pending = {
+        let conn = state.db.lock().unwrap();
+        let cfg = review::ai_config(&conn).ok_or("请先配置并保存 AI 服务密钥。")?;
+        if cfg.model.trim().is_empty() {
+            return Err("请先在设置中填写模型名。".into());
+        }
+        db::notes_missing_summary(&conn)?
+    };
+    state.backfill_cancel.store(false, Ordering::SeqCst);
+    let init = BackfillStatus {
+        running: !pending.is_empty(),
+        done: 0,
+        total: pending.len(),
+        enriched: 0,
+        stopped: false,
+        error: None,
+    };
+    *state.backfill_state.lock().unwrap() = init.clone();
+    if pending.is_empty() {
+        return Ok(init);
+    }
+
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        let mut done = 0usize;
+        let mut enriched = 0usize;
+        let total = pending.len();
+        let mut last_err: Option<String> = None;
+
+        for chunk in pending.chunks(BACKFILL_BATCH) {
+            let st = app2.state::<AppState>();
+            if st.backfill_cancel.load(Ordering::SeqCst) {
+                let snap = BackfillStatus { running: false, done, total, enriched, stopped: true, error: last_err.take() };
+                *st.backfill_state.lock().unwrap() = snap.clone();
+                emit_backfill_progress(&app2, &snap);
+                return;
+            }
+
+            // 锁内只取当前配置并过滤仍需要生成摘要的记录，立刻释放锁
+            let (cfg, active): (Option<ai::Config>, Vec<(String, String)>) = {
+                let conn = st.db.lock().unwrap();
+                let cfg = review::ai_config(&conn);
+                let active = chunk
+                    .iter()
+                    .filter(|(id, content)| db::can_auto_summarize(&conn, id, content))
+                    .cloned()
+                    .collect();
+                (cfg, active)
+            };
+            let Some(cfg) = cfg.filter(|c| !c.model.trim().is_empty()) else {
+                let snap = BackfillStatus {
+                    running: false,
+                    done,
+                    total,
+                    enriched,
+                    stopped: true,
+                    error: Some("AI 服务配置已清除，补生成已停止。".into()),
+                };
+                *st.backfill_state.lock().unwrap() = snap.clone();
+                emit_backfill_progress(&app2, &snap);
+                return;
+            };
+
+            if !active.is_empty() {
+                let refs: Vec<&str> = active.iter().map(|(_, c)| c.as_str()).collect();
+                let summaries = match ai::summarize_batch(&cfg, &refs) {
+                    Ok(list) => Some(list),
+                    Err(e) if active.len() > 1 => {
+                        log::warn!("批量生成摘要失败，尝试逐条降级：{e}");
+                        let mut single_out = Vec::with_capacity(active.len());
+                        let mut any_ok = false;
+                        for (_, c) in &active {
+                            if st.backfill_cancel.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            match ai::summarize(&cfg, c) {
+                                Ok(s) => {
+                                    any_ok = true;
+                                    single_out.push(s);
+                                }
+                                Err(e2) => {
+                                    last_err = Some(e2);
+                                    single_out.push(String::new());
+                                }
+                            }
+                        }
+                        if any_ok { Some(single_out) } else { None }
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        None
+                    }
+                };
+
+                if st.backfill_cancel.load(Ordering::SeqCst) {
+                    let snap = BackfillStatus { running: false, done, total, enriched, stopped: true, error: last_err.take() };
+                    *st.backfill_state.lock().unwrap() = snap.clone();
+                    emit_backfill_progress(&app2, &snap);
+                    return;
+                }
+
+                match summaries {
+                    Some(list) => {
+                        let mut newly_enriched: Vec<(String, String)> = Vec::new();
+                        {
+                            let conn = st.db.lock().unwrap();
+                            for ((id, content), sum) in active.iter().zip(list) {
+                                if !sum.is_empty()
+                                    && db::set_ai_summary_auto(&conn, id, content, &sum).unwrap_or(false)
+                                {
+                                    enriched += 1;
+                                    newly_enriched.push((id.clone(), sum));
+                                }
+                            }
+                        }
+                        for (id, sum) in newly_enriched {
+                            emit_note_enriched(&app2, &id, &sum);
+                        }
+                    }
+                    None => {
+                        // 整批请求均失败（常见于断网或额度耗尽），停止后续批次并反馈原因
+                        let snap = BackfillStatus { running: false, done, total, enriched, stopped: true, error: last_err.take() };
+                        *st.backfill_state.lock().unwrap() = snap.clone();
+                        emit_backfill_progress(&app2, &snap);
+                        return;
+                    }
+                }
+            }
+
+            done += chunk.len();
+            let snap = BackfillStatus { running: done < total, done, total, enriched, stopped: false, error: None };
+            *st.backfill_state.lock().unwrap() = snap.clone();
+            emit_backfill_progress(&app2, &snap);
+            if done < total {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
+    });
+
+    Ok(init)
+}
+
+#[tauri::command]
+fn stop_summary_backfill(state: State<AppState>) {
+    state.backfill_cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn get_focus(state: State<AppState>) -> String {
+    db::get_focus(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+fn set_focus(app: AppHandle, state: State<AppState>, focus: String) -> CmdResult<String> {
+    let saved = db::set_focus(&state.db.lock().unwrap(), &focus)?;
+    let _ = app.emit_to("main", "focus-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
 fn note_counts(state: State<AppState>) -> CmdResult<Vec<(String, i64)>> {
     db::counts(&state.db.lock().unwrap())
 }
@@ -260,8 +535,16 @@ fn update_note(
     content: String,
     note: String,
 ) -> CmdResult<db::Note> {
-    let n = db::update_note(&state.db.lock().unwrap(), &id, &category, &content, &note)?;
+    let (content_changed, n) = {
+        let conn = state.db.lock().unwrap();
+        let old = db::get_note(&conn, &id)?.map(|x| x.content);
+        let n = db::update_note(&conn, &id, &category, &content, &note)?;
+        (old.as_deref() != Some(n.content.as_str()), n)
+    };
     notify_changed(&app);
+    if content_changed {
+        spawn_summarize(app, n.id.clone(), n.content.clone());
+    }
     Ok(n)
 }
 
@@ -293,16 +576,19 @@ struct Settings {
     hotkey_error: Option<String>,
     autostart: bool,
     data_dir: String,
+    focus: String,
 }
 
 #[tauri::command]
 fn get_settings(app: AppHandle, state: State<AppState>) -> Settings {
+    let focus = db::get_focus(&state.db.lock().unwrap());
     Settings {
         hotkey: state.hotkey.lock().unwrap().clone(),
         search_hotkey: state.search_hotkey.lock().unwrap().clone(),
         hotkey_error: state.hotkey_error.lock().unwrap().clone(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         data_dir: app.path().app_data_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+        focus,
     }
 }
 
@@ -473,6 +759,8 @@ pub fn run() {
                 hotkey_error: Mutex::new(None),
                 pending: Mutex::new(None),
                 capturing: AtomicBool::new(false),
+                backfill_cancel: AtomicBool::new(false),
+                backfill_state: Mutex::new(BackfillStatus::default()),
             });
 
             build_tray(&handle)?;
@@ -532,6 +820,12 @@ pub fn run() {
             demote_to_inspiration,
             set_starred,
             set_note_text,
+            set_note_summary,
+            summary_backfill_status,
+            start_summary_backfill,
+            stop_summary_backfill,
+            get_focus,
+            set_focus,
             skills::search_skills,
             backup::backup_status,
             backup::backup_choose_dir,

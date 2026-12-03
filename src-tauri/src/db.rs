@@ -17,6 +17,13 @@ pub const REVIEW_CATEGORIES: [&str; 3] = ["inspiration", "skill", "knowledge"];
 pub const ACTION_LIMIT: i64 = 5;
 /// 满了时返回的错误以此开头，前端据此显示“改存为灵感”。
 pub const ACTION_FULL: &str = "ACTION_FULL";
+/// 原文超过 100 字才生成 AI 摘要。
+pub const SUMMARY_MIN_CHARS: usize = 100;
+pub const K_FOCUS: &str = "focus_text";
+const K_FOCUS_UPDATED: &str = "focus_updated_at";
+const K_FOCUS_EMBED_TEXT: &str = "focus_embed_text";
+const K_FOCUS_EMBED_MODEL: &str = "focus_embed_model";
+const K_FOCUS_EMBED_VEC: &str = "focus_embed_vec";
 
 /// 每次结构变化追加一条迁移，PRAGMA user_version 记录已执行到哪一条。
 const MIGRATIONS: &[&str] = &[
@@ -113,6 +120,10 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_notes_status   ON notes(status);
     CREATE INDEX idx_notes_updated  ON notes(updated_at);
     "#,
+    // v5（0.6）：长文摘要。NULL 表示尚未生成；空串 "" 表示用户手动清除过，不再自动补生成。
+    r#"
+    ALTER TABLE notes ADD COLUMN ai_summary TEXT;
+    "#,
 ];
 
 pub fn now_ms() -> i64 {
@@ -160,15 +171,20 @@ pub struct Note {
     pub done_at: Option<i64>,
     pub reviewed_at: Option<i64>,
     pub starred: bool,
+    pub ai_summary: Option<String>,
+    /// 实时计算的相关度视觉强度（0..=1），仅在按主攻方向排序时填入，不落库。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub relevance: Option<f32>,
 }
 
 const NOTE_COLUMNS: &str = "id, category, content, note, source_title, source_app, source_url, \
-    created_at, updated_at, status, review_week, plan_text, knowledge_category, tags, done_at, reviewed_at, starred";
+    created_at, updated_at, status, review_week, plan_text, knowledge_category, tags, done_at, reviewed_at, starred, ai_summary";
 /// NOTE_COLUMNS 的列数；在它后面追加的列从这个下标开始读。
-const NOTE_NCOLS: usize = 17;
+const NOTE_NCOLS: usize = 18;
 
 fn row_to_note(r: &Row) -> rusqlite::Result<Note> {
     let tags_json: String = r.get(13)?;
+    let raw_summary: Option<String> = r.get(17)?;
     Ok(Note {
         id: r.get(0)?,
         category: r.get(1)?,
@@ -187,6 +203,8 @@ fn row_to_note(r: &Row) -> rusqlite::Result<Note> {
         done_at: r.get(14)?,
         reviewed_at: r.get(15)?,
         starred: r.get::<_, i64>(16)? != 0,
+        ai_summary: raw_summary.filter(|s| !s.trim().is_empty()),
+        relevance: None,
     })
 }
 
@@ -249,14 +267,8 @@ pub fn get_note(conn: &Connection, id: &str) -> Result<Option<Note>, String> {
     .map_err(|e| e.to_string())
 }
 
-/// category 为空且不搜索时列出灵感/技能/知识（“下一个就办”在置顶区单独显示）。
-pub fn list_notes(
-    conn: &Connection,
-    category: Option<&str>,
-    query: Option<&str>,
-    starred_first: bool,
-) -> Result<Vec<Note>, String> {
-    let mut sql = format!("SELECT {NOTE_COLUMNS} FROM notes WHERE deleted_at IS NULL");
+fn notes_where_clause(category: Option<&str>, query: Option<&str>) -> (String, Vec<String>) {
+    let mut sql = String::from("WHERE deleted_at IS NULL");
     let mut args: Vec<String> = Vec::new();
     if let Some(c) = category.filter(|c| !c.is_empty()) {
         args.push(c.to_string());
@@ -271,14 +283,26 @@ pub fn list_notes(
         args.push(format!("%{escaped}%"));
         let i = args.len();
         sql.push_str(&format!(
-            " AND (content LIKE ?{i} ESCAPE '\\' OR note LIKE ?{i} ESCAPE '\\' OR source_title LIKE ?{i} ESCAPE '\\')"
+            " AND (content LIKE ?{i} ESCAPE '\\' OR note LIKE ?{i} ESCAPE '\\' OR source_title LIKE ?{i} ESCAPE '\\' OR ai_summary LIKE ?{i} ESCAPE '\\')"
         ));
     }
-    sql.push_str(if starred_first {
-        " ORDER BY starred DESC, created_at DESC LIMIT 1000"
+    (sql, args)
+}
+
+/// category 为空且不搜索时列出灵感/技能/知识（“下一个就办”在置顶区单独显示）。
+pub fn list_notes(
+    conn: &Connection,
+    category: Option<&str>,
+    query: Option<&str>,
+    starred_first: bool,
+) -> Result<Vec<Note>, String> {
+    let (where_sql, args) = notes_where_clause(category, query);
+    let order = if starred_first {
+        "ORDER BY starred DESC, created_at DESC LIMIT 1000"
     } else {
-        " ORDER BY created_at DESC LIMIT 1000"
-    });
+        "ORDER BY created_at DESC LIMIT 1000"
+    };
+    let sql = format!("SELECT {NOTE_COLUMNS} FROM notes {where_sql} {order}");
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), row_to_note)
@@ -296,7 +320,8 @@ pub fn update_note(
     if !CATEGORIES.contains(&category) {
         return Err(format!("未知分类：{category}"));
     }
-    if content.trim().is_empty() {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
         return Err("内容不能为空".into());
     }
     let cur = get_note(conn, id)?.ok_or("记录不存在或已删除")?;
@@ -307,12 +332,16 @@ pub fn update_note(
         }
         set_fields(conn, id, "status = 'inbox', done_at = NULL, review_week = NULL, plan_text = NULL", &[])?;
     }
+    // 原文改动后，旧摘要视为过期清空（上层随后可在后台重新生成）；只改分类或备注时保留原摘要。
+    let sql = if cur.content != trimmed {
+        "UPDATE notes SET category = ?2, content = ?3, note = ?4, ai_summary = NULL, updated_at = ?5
+         WHERE id = ?1 AND deleted_at IS NULL"
+    } else {
+        "UPDATE notes SET category = ?2, content = ?3, note = ?4, updated_at = ?5
+         WHERE id = ?1 AND deleted_at IS NULL"
+    };
     let changed = conn
-        .execute(
-            "UPDATE notes SET category = ?2, content = ?3, note = ?4, updated_at = ?5
-             WHERE id = ?1 AND deleted_at IS NULL",
-            params![id, category, content.trim(), note, now_ms()],
-        )
+        .execute(sql, params![id, category, trimmed, note, now_ms()])
         .map_err(|e| e.to_string())?;
     if changed == 0 {
         return Err("记录不存在或已删除".into());
@@ -355,6 +384,98 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
         params![key, value],
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- 0.6：长文摘要与主攻方向 ----------
+
+pub fn needs_summary(content: &str) -> bool {
+    content.chars().count() > SUMMARY_MIN_CHARS
+}
+
+/// 判断某条记录此刻是否仍允许后台写入自动摘要（未被删除、原文未变、且未被手动改过/清除过）。
+pub fn can_auto_summarize(conn: &Connection, id: &str, expected_content: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM notes WHERE id = ?1 AND deleted_at IS NULL AND ai_summary IS NULL AND content = ?2",
+        params![id, expected_content],
+        |_| Ok(true),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// 后台写入机器生成的摘要：不改 updated_at，且只在 ai_summary 仍为 NULL 且原文未变时写入，绝不覆盖手动修改或手动清除。
+pub fn set_ai_summary_auto(conn: &Connection, id: &str, expected_content: &str, summary: &str) -> Result<bool, String> {
+    let s = summary.trim();
+    if s.is_empty() {
+        return Ok(false);
+    }
+    let changed = conn
+        .execute(
+            "UPDATE notes SET ai_summary = ?2
+             WHERE id = ?1 AND deleted_at IS NULL AND ai_summary IS NULL AND content = ?3",
+            params![id, s, expected_content],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed > 0)
+}
+
+/// 用户手动编辑或清除摘要：更新 updated_at 以便随备份同步；清除时写空串 ""，防止后台或补生成再次覆盖。
+pub fn set_ai_summary_manual(conn: &Connection, id: &str, summary: &str) -> Result<Note, String> {
+    set_fields(conn, id, "ai_summary = ?3", &[&summary.trim()])
+}
+
+/// 所有待补生成摘要的旧笔记（未删除、ai_summary IS NULL、原文超过 100 字），新笔记优先。
+pub fn notes_missing_summary(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, content FROM notes
+             WHERE deleted_at IS NULL AND ai_summary IS NULL AND LENGTH(content) > ?1
+             ORDER BY status = 'archived' ASC, created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([SUMMARY_MIN_CHARS as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, content) = row.map_err(|e| e.to_string())?;
+        if needs_summary(&content) {
+            out.push((id, content));
+        }
+    }
+    Ok(out)
+}
+
+pub fn get_focus(conn: &Connection) -> String {
+    get_setting(conn, K_FOCUS).unwrap_or_default()
+}
+
+pub fn set_focus(conn: &Connection, focus: &str) -> Result<String, String> {
+    let f = focus.trim();
+    set_setting(conn, K_FOCUS, f)?;
+    set_setting(conn, K_FOCUS_UPDATED, &now_ms().to_string())?;
+    Ok(f.to_string())
+}
+
+pub fn get_cached_focus_embedding(conn: &Connection, focus: &str, model: &str) -> Option<Vec<f32>> {
+    if get_setting(conn, K_FOCUS_EMBED_TEXT).as_deref() != Some(focus) {
+        return None;
+    }
+    if get_setting(conn, K_FOCUS_EMBED_MODEL).as_deref() != Some(model) {
+        return None;
+    }
+    let raw = get_setting(conn, K_FOCUS_EMBED_VEC)?;
+    serde_json::from_str::<Vec<f32>>(&raw).ok().filter(|v| !v.is_empty())
+}
+
+pub fn set_cached_focus_embedding(conn: &Connection, focus: &str, model: &str, vec: &[f32]) -> Result<(), String> {
+    let json = serde_json::to_string(vec).map_err(|e| e.to_string())?;
+    set_setting(conn, K_FOCUS_EMBED_TEXT, focus)?;
+    set_setting(conn, K_FOCUS_EMBED_MODEL, model)?;
+    set_setting(conn, K_FOCUS_EMBED_VEC, &json)?;
     Ok(())
 }
 
@@ -655,6 +776,15 @@ impl SkillRow {
     }
 }
 
+fn row_to_skill_row(r: &Row) -> rusqlite::Result<SkillRow> {
+    Ok(SkillRow {
+        note: row_to_note(r)?,
+        embedding: r.get(NOTE_NCOLS)?,
+        embedding_model: r.get(NOTE_NCOLS + 1)?,
+        embedded_at: r.get(NOTE_NCOLS + 2)?,
+    })
+}
+
 pub fn skills_for_search(conn: &Connection) -> Result<Vec<SkillRow>, String> {
     let mut stmt = conn
         .prepare(&format!(
@@ -662,15 +792,23 @@ pub fn skills_for_search(conn: &Connection) -> Result<Vec<SkillRow>, String> {
              WHERE deleted_at IS NULL AND category = 'skill' AND status != 'archived'"
         ))
         .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], row_to_skill_row).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// 按列表筛选条件读取全部分类笔记及其本地缓存向量（复用已算过的技能向量）。
+pub fn notes_for_relevance(
+    conn: &Connection,
+    category: Option<&str>,
+    query: Option<&str>,
+) -> Result<Vec<SkillRow>, String> {
+    let (where_sql, args) = notes_where_clause(category, query);
+    let sql = format!(
+        "SELECT {NOTE_COLUMNS}, embedding, embedding_model, embedded_at FROM notes {where_sql} ORDER BY created_at DESC LIMIT 1000"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |r| {
-            Ok(SkillRow {
-                note: row_to_note(r)?,
-                embedding: r.get(NOTE_NCOLS)?,
-                embedding_model: r.get(NOTE_NCOLS + 1)?,
-                embedded_at: r.get(NOTE_NCOLS + 2)?,
-            })
-        })
+        .query_map(rusqlite::params_from_iter(args.iter()), row_to_skill_row)
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
@@ -690,7 +828,7 @@ pub fn set_embedding(conn: &Connection, id: &str, blob: &[u8], model: &str) -> R
 const EXPORT_COLUMNS: &[&str] = &[
     "id", "category", "content", "note", "source_title", "source_app", "source_url", "created_at",
     "updated_at", "deleted_at", "status", "review_week", "plan_text", "knowledge_category", "tags",
-    "reviewed_at", "done_at", "starred",
+    "reviewed_at", "done_at", "starred", "ai_summary",
 ];
 const REVIEW_EXPORT_COLUMNS: &[&str] =
     &["id", "period", "target_week", "created_at", "completed_at", "summary", "stats"];
@@ -722,13 +860,22 @@ fn rows_to_json(conn: &Connection, table: &str, cols: &[&str]) -> Result<Vec<ser
 }
 
 /// 全量导出（含软删除的记录，以便恢复时也能传播删除）。不含向量，恢复后会重算。
+/// 0.6 起附带顶层 `settings`（主攻方向等非敏感偏好，不含 API 密钥）；0.5 读取时会安全忽略未知顶层键与多出列。
 pub fn export_all(conn: &Connection) -> Result<serde_json::Value, String> {
+    let mut settings = serde_json::Map::new();
+    if let Some(f) = get_setting(conn, K_FOCUS) {
+        settings.insert(K_FOCUS.into(), f.into());
+    }
+    if let Some(ts) = get_setting(conn, K_FOCUS_UPDATED).and_then(|s| s.parse::<i64>().ok()) {
+        settings.insert(K_FOCUS_UPDATED.into(), ts.into());
+    }
     Ok(serde_json::json!({
         "format": "synapse-notebook-backup",
         "version": 1,
         "exported_at": now_ms(),
         "notes": rows_to_json(conn, "notes", EXPORT_COLUMNS)?,
         "reviews": rows_to_json(conn, "reviews", REVIEW_EXPORT_COLUMNS)?,
+        "settings": settings,
     }))
 }
 
@@ -776,11 +923,23 @@ pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result
             .optional()
             .map_err(|e| e.to_string())?;
         match local {
-            Some(l) if l >= remote_updated => { res.skipped += 1; continue; }
+            Some(l) if l >= remote_updated => {
+                // 机器生成的摘要不改 updated_at：若时间戳相同且本地还没有摘要，顺带补上
+                if l == remote_updated {
+                    if let Some(s) = n["ai_summary"].as_str().filter(|s| !s.is_empty()) {
+                        let _ = tx.execute(
+                            "UPDATE notes SET ai_summary = ?2 WHERE id = ?1 AND ai_summary IS NULL",
+                            params![id, s],
+                        );
+                    }
+                }
+                res.skipped += 1;
+                continue;
+            }
             Some(_) => res.updated += 1,
             None => res.inserted += 1,
         }
-        // 旧版本的备份没有新列（如 starred），用列默认值补上，避免 NOT NULL 报错
+        // 旧版本的备份没有新列（如 starred、ai_summary），用列默认值补上，避免 NOT NULL 报错
         let vals: Vec<rusqlite::types::Value> = EXPORT_COLUMNS
             .iter()
             .map(|c| match (*c, &n[*c]) {
@@ -789,6 +948,7 @@ pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result
                 ("note" | "source_title" | "source_app", serde_json::Value::Null) => rusqlite::types::Value::Text(String::new()),
                 ("tags", serde_json::Value::Null) => rusqlite::types::Value::Text("[]".into()),
                 ("status", serde_json::Value::Null) => rusqlite::types::Value::Text("inbox".into()),
+                ("ai_summary", serde_json::Value::Null) => rusqlite::types::Value::Null,
                 (_, v) => json_to_sql(v),
             })
             .collect();
@@ -805,6 +965,33 @@ pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result
             rusqlite::params_from_iter(vals),
         )
         .map_err(|e| e.to_string())?;
+    }
+    if let Some(remote_focus) = backup["settings"][K_FOCUS].as_str() {
+        let remote_ts = backup["settings"][K_FOCUS_UPDATED].as_i64().unwrap_or(0);
+        let local_focus: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [K_FOCUS], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let local_ts: i64 = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [K_FOCUS_UPDATED], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if local_focus.is_none() || remote_ts > local_ts {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![K_FOCUS, remote_focus],
+            )
+            .map_err(|e| e.to_string())?;
+            if remote_ts > 0 {
+                tx.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![K_FOCUS_UPDATED, remote_ts.to_string()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(res)
@@ -1116,6 +1303,145 @@ mod tests {
         assert_eq!(row.embedded_at, Some(3));
         // 新分类可写入
         add(&c, "action", "行动");
+    }
+
+    #[test]
+    fn v4_database_upgrades_to_v5() {
+        // 模拟 0.5 的数据库（user_version = 4）：写入数据与已有技能向量，验证平滑升级到 v5
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..4] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", 4).unwrap();
+        c.execute(
+            "INSERT INTO notes (id, category, content, note, created_at, updated_at, status, tags, embedding, embedding_model, embedded_at, starred)
+             VALUES ('s1', 'skill', '已有技能内容', '原因', 10, 20, 'reviewed', '[\"Tauri\"]', X'0000803F', 'gemini-embedding-001', 25, 1)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO notes (id, category, content, created_at, updated_at, status)
+             VALUES ('a1', 'action', '马上办', 15, 15, 'inbox')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 5);
+
+        let n = get_note(&c, "s1").unwrap().unwrap();
+        assert_eq!((n.content.as_str(), n.note.as_str(), n.starred, n.ai_summary), ("已有技能内容", "原因", true, None));
+        assert_eq!(open_action_count(&c, None).unwrap(), 1);
+
+        // 已有技能向量在全分类相关度查询里可直接复用，不需要重算
+        let rows = notes_for_relevance(&c, None, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].needs_embedding("gemini-embedding-001"));
+        assert_eq!(rows[0].embedding.as_deref(), Some(&[0u8, 0, 128, 63][..]));
+    }
+
+    #[test]
+    fn ai_summary_threshold_and_manual_protection() {
+        let c = mem();
+        let short_text = "短".repeat(100);
+        let long_text = "长".repeat(101);
+        assert!(!needs_summary(&short_text));
+        assert!(needs_summary(&long_text));
+
+        let s_short = add(&c, "knowledge", &short_text);
+        let s_long = add(&c, "knowledge", &long_text);
+        // 只有超过 100 字且尚未生成摘要的才会出现在补生成列表里
+        let missing = notes_missing_summary(&c).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, s_long.id);
+
+        // 机器自动写入摘要：不修改 updated_at
+        let orig_updated = s_long.updated_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(set_ai_summary_auto(&c, &s_long.id, &long_text, " 自动摘要 ").unwrap());
+        let after_auto = get_note(&c, &s_long.id).unwrap().unwrap();
+        assert_eq!(after_auto.ai_summary.as_deref(), Some("自动摘要"));
+        assert_eq!(after_auto.updated_at, orig_updated);
+        assert!(notes_missing_summary(&c).unwrap().is_empty());
+        // 摘要关键词也可被搜索命中
+        assert_eq!(list_notes(&c, None, Some("自动摘要"), false).unwrap().len(), 1);
+
+        // 手动编辑后，updated_at 增加，且后台不能再覆盖
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let manual = set_ai_summary_manual(&c, &s_long.id, " 手动改写的摘要 ").unwrap();
+        assert_eq!(manual.ai_summary.as_deref(), Some("手动改写的摘要"));
+        assert!(manual.updated_at > orig_updated);
+        assert!(!set_ai_summary_auto(&c, &s_long.id, &long_text, "后台迟到的摘要").unwrap());
+        assert_eq!(get_note(&c, &s_long.id).unwrap().unwrap().ai_summary.as_deref(), Some("手动改写的摘要"));
+
+        // 只改分类或原因时，摘要保留
+        let kept = update_note(&c, &s_long.id, "inspiration", &long_text, "补一句原因").unwrap();
+        assert_eq!(kept.ai_summary.as_deref(), Some("手动改写的摘要"));
+
+        // 手动清除摘要：界面显示为 None，但数据库记录空串，后台和补生成都不会再次覆盖
+        let cleared = set_ai_summary_manual(&c, &s_long.id, "  ").unwrap();
+        assert_eq!(cleared.ai_summary, None);
+        assert!(!can_auto_summarize(&c, &s_long.id, &long_text));
+        assert!(!set_ai_summary_auto(&c, &s_long.id, &long_text, "不该覆盖清除").unwrap());
+        assert!(notes_missing_summary(&c).unwrap().is_empty());
+
+        // 用户修改原文后，旧摘要（或旧的清除状态）过期清空，可重新生成
+        let new_long = "新".repeat(120);
+        let edited = update_note(&c, &s_long.id, "inspiration", &new_long, "补一句原因").unwrap();
+        assert_eq!(edited.ai_summary, None);
+        assert!(can_auto_summarize(&c, &s_long.id, &new_long));
+        // 旧原文对应的在途后台任务不能写入新原文记录
+        assert!(!set_ai_summary_auto(&c, &s_long.id, &long_text, "旧原文摘要").unwrap());
+        assert!(set_ai_summary_auto(&c, &s_long.id, &new_long, "新原文摘要").unwrap());
+        assert_eq!(get_note(&c, &s_long.id).unwrap().unwrap().ai_summary.as_deref(), Some("新原文摘要"));
+        let _ = s_short;
+    }
+
+    #[test]
+    fn focus_cache_and_backup_05_06_compat() {
+        let a = mem();
+        set_focus(&a, "  Rust 桌面效率工具  ").unwrap();
+        assert_eq!(get_focus(&a), "Rust 桌面效率工具");
+
+        // 主攻方向向量缓存：文本或模型变化即失效
+        set_cached_focus_embedding(&a, "Rust 桌面效率工具", "m1", &[0.5, -0.5]).unwrap();
+        assert_eq!(get_cached_focus_embedding(&a, "Rust 桌面效率工具", "m1"), Some(vec![0.5, -0.5]));
+        assert_eq!(get_cached_focus_embedding(&a, "新方向", "m1"), None);
+        assert_eq!(get_cached_focus_embedding(&a, "Rust 桌面效率工具", "m2"), None);
+
+        let long_text = "摘".repeat(120);
+        let n = add(&a, "knowledge", &long_text);
+        set_ai_summary_auto(&a, &n.id, &long_text, "核心摘要").unwrap();
+
+        let backup_06 = export_all(&a).unwrap();
+        // 0.5 兼容检查：顶层仍保留 notes / reviews 数组，多出的 settings 顶层键不影响旧版读取
+        assert!(backup_06["notes"].is_array() && backup_06["reviews"].is_array());
+        assert_eq!(backup_06["settings"][K_FOCUS], "Rust 桌面效率工具");
+
+        // 0.6 恢复 0.6 备份：包含 ai_summary 与主攻方向
+        let mut b = mem();
+        assert_eq!(import_merge(&mut b, &backup_06).unwrap().inserted, 1);
+        assert_eq!(get_note(&b, &n.id).unwrap().unwrap().ai_summary.as_deref(), Some("核心摘要"));
+        assert_eq!(get_focus(&b), "Rust 桌面效率工具");
+
+        // 本机改了更新的主攻方向后，导入较旧备份不会倒退覆盖
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        set_focus(&b, "更新后的主攻方向").unwrap();
+        import_merge(&mut b, &backup_06).unwrap();
+        assert_eq!(get_focus(&b), "更新后的主攻方向");
+
+        // 模拟 0.5 备份（无 ai_summary 列、无 settings 顶层键）：0.6 读取取默认值
+        let mut backup_05 = backup_06.clone();
+        backup_05.as_object_mut().unwrap().remove("settings");
+        for item in backup_05["notes"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("ai_summary");
+            item["id"] = "from-05".into();
+        }
+        let mut c2 = mem();
+        assert_eq!(import_merge(&mut c2, &backup_05).unwrap().inserted, 1);
+        assert_eq!(get_note(&c2, "from-05").unwrap().unwrap().ai_summary, None);
+        assert_eq!(get_focus(&c2), "");
     }
 
     #[test]
