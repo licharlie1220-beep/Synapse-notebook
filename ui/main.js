@@ -172,7 +172,7 @@ function pinRow(n) {
         ${n.note ? `<div class="why">为什么：${esc(n.note)}</div>` : ""}
         ${n.status === "done" && n.done_at ? `<div class="why">完成于 ${fmtTime(n.done_at)}</div>` : ""}
       </div>
-      ${n.status === "done" ? "" : `<button data-act="demote" title="移回灵感，下次周回顾再处理">降为灵感</button>`}
+      ${n.status === "done" ? "" : `<button class="ghost sm" data-act="demote" title="移回灵感，下次周回顾再处理">降为灵感</button>`}
     </div>`;
 }
 
@@ -258,13 +258,13 @@ async function loadActionView(list, seq) {
     <p class="muted">放必须尽快开动的事，最多 ${q.limit} 项，满了要先完成或降为灵感。不进每周回顾，也不会提醒。采集时按 4 加入；每周回顾里也可以把灵感升级进来。</p>
     <div class="pinq" id="act-open">
       <div class="pinq-head"><span>🎯 未完成</span><span class="muted">${open.length}/${q.limit}</span></div>
-      ${open.length ? open.map(pinRow).join("") : `<div class="muted" style="padding:6px 4px">没有未完成的事项。</div>`}
+      ${open.length ? open.map(pinRow).join("") : `<div class="muted empty-row">没有未完成的事项。</div>`}
       <div class="msg err" data-f="pin-err"></div>
     </div>
-    ${open.length ? `<h3 style="font-size:14px;margin:14px 0 8px">详情与编辑</h3>${open.map(renderCard).join("")}` : ""}
+    ${open.length ? `<h3>详情与编辑</h3>${open.map(renderCard).join("")}` : ""}
     ${done.length ? `
       <details class="pinq" id="act-done">
-        <summary class="pinq-head" style="cursor:pointer"><span>已完成 ${done.length}</span><span class="muted">取消勾选可放回（受上限约束）</span></summary>
+        <summary class="pinq-head"><span>已完成 ${done.length}</span><span class="muted">取消勾选可放回（受上限约束）</span></summary>
         ${done.map(pinRow).join("")}
         <div class="msg err" data-f="pin-err"></div>
       </details>` : ""}`;
@@ -278,12 +278,12 @@ function renderCard(n) {
     return `
       <div class="card" data-id="${n.id}">
         <textarea data-f="content">${esc(n.content)}</textarea>
-        <textarea data-f="note" placeholder="为什么记它 / 备注（可选）" style="min-height:50px;margin-top:6px">${esc(n.note)}</textarea>
+        <textarea data-f="note" class="note-edit" placeholder="为什么记它 / 备注（可选）">${esc(n.note)}</textarea>
         <div class="edit-row">
           <select data-f="category">
             ${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === n.category ? "selected" : ""}>${v}</option>`).join("")}
           </select>
-          <span style="flex:1" class="msg err" data-f="err"></span>
+          <span class="grow msg err" data-f="err"></span>
           <button data-act="cancel">取消</button>
           <button class="primary" data-act="save">保存</button>
         </div>
@@ -301,8 +301,8 @@ function renderCard(n) {
     : hasSum
       ? `<div class="sum-row">
            <div class="ai-summary" data-act="sum-edit" title="点击修改摘要">${esc(n.ai_summary)}</div>
-           <button class="sum-act" data-act="sum-edit" title="修改摘要">编辑</button>
-           <button class="sum-act danger" data-act="sum-clear" title="清除摘要">清除</button>
+           <button class="sum-act ghost sm" data-act="sum-edit" title="修改摘要">编辑</button>
+           <button class="sum-act ghost sm danger" data-act="sum-clear" title="清除摘要">清除</button>
          </div>`
       : "";
   const clampCls = expanded ? "" : hasSum ? "clamp clamp-2" : "clamp";
@@ -540,14 +540,15 @@ async function renderSettings() {
   state.focus = s.focus || "";
   main.innerHTML = `
     <div class="settings">
+      <h2 class="page-title">设置</h2>
       <section>
         <h2>当前主攻方向</h2>
         <p class="muted">写下你近期正在推进的任务、项目或学习方向。填写后，笔记列表可选“与主攻方向相关”实时排序，修改后立即生效。</p>
-        <textarea id="focus-input" rows="2" style="width:100%" placeholder="例如：用 Rust 和 Tauri 开发桌面效率工具，关注本地数据库与轻量界面">${esc(s.focus || "")}</textarea>
+        <textarea id="focus-input" class="w-full" rows="2" placeholder="例如：用 Rust 和 Tauri 开发桌面效率工具，关注本地数据库与轻量界面">${esc(s.focus || "")}</textarea>
         <div class="edit-row">
           <button class="primary" id="focus-save">保存</button>
           <button id="focus-clear" ${s.focus ? "" : "hidden"}>清空</button>
-          <span class="msg" id="focus-msg" style="flex:1"></span>
+          <span class="msg grow" id="focus-msg"></span>
         </div>
       </section>
       <section>
@@ -568,6 +569,7 @@ async function renderSettings() {
           <li>推荐 Ctrl+Alt+字母，冲突最少。</li>
         </ul>
       </section>
+      <div id="search-hk"></div>
       <section>
         <h2>开机自动启动</h2>
         <label><input type="checkbox" id="autostart" ${s.autostart ? "checked" : ""}/> 登录 Windows 后自动在托盘运行</label>
@@ -576,7 +578,7 @@ async function renderSettings() {
       <section>
         <h2>数据位置</h2>
         <p><code>${esc(s.data_dir)}\\synapse.db</code></p>
-        <p class="muted">所有记录保存在本机；连接 Google Drive 后可备份到云端。</p>
+        <p class="muted">所有记录保存在本机。想备份到云端，在下方“云端备份”里选择 Google Drive、OneDrive 等同步软件的文件夹。</p>
         <p class="muted">取词失败时，同目录下的 <code>capture.log</code> 记录了每次取词的步骤（不含选中的正文），把相关几行发给开发者即可定位原因。</p>
       </section>
       <div id="phase3-extra"></div>
@@ -674,6 +676,9 @@ async function renderSettings() {
 }
 
 // ---------- 事件 ----------
+
+// 列表滚动后才给吸顶的搜索栏加底色，平时保持透明
+main.addEventListener("scroll", () => document.body.classList.toggle("scrolled", main.scrollTop > 4), { passive: true });
 
 listen("notes-changed", () => {
   refreshCounts();
