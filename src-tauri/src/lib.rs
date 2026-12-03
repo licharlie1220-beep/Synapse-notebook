@@ -251,6 +251,9 @@ async fn list_notes(
     starred_first: Option<bool>,
     sort: Option<String>,
 ) -> CmdResult<Vec<db::Note>> {
+    if app.try_state::<AppState>().is_none() {
+        return Err("程序还在启动，请稍候".into());
+    }
     if sort.as_deref() == Some("focus") {
         return tauri::async_runtime::spawn_blocking(move || {
             skills::list_by_focus(&app, category.as_deref(), query.as_deref())
@@ -726,8 +729,76 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 崩溃和启动失败的记录位置：%APPDATA%\com.synapse.notebook\crash.log。
+/// 发行版 panic = "abort" 且没有控制台，不记下来就完全看不到原因。
+fn crash_log_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("com.synapse.notebook").join("crash.log"))
+}
+
+fn append_crash_log(msg: &str) {
+    use std::io::Write;
+    let Some(path) = crash_log_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{}\tv{}\t{}", db::now_ms(), env!("CARGO_PKG_VERSION"), msg.replace('\n', " | "));
+    }
+}
+
+/// 启动失败时弹一个系统对话框，避免“双击没反应”。
+fn show_fatal(msg: &str) {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let text = HSTRING::from(format!(
+            "{msg}\n\n详细记录在 %APPDATA%\\com.synapse.notebook\\crash.log，可以发给开发者。"
+        ));
+        let title = HSTRING::from("Synapse 笔记无法启动");
+        unsafe {
+            MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{msg}");
+}
+
+#[cfg(test)]
+mod startup_tests {
+    /// 防回归：所有窗口都必须由 setup 在注册 AppState 之后创建。
+    #[test]
+    fn windows_are_created_in_setup() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json 不是合法 JSON");
+        let windows = conf["app"]["windows"].as_array().expect("没有窗口配置");
+        assert!(!windows.is_empty());
+        for w in windows {
+            assert_eq!(w["create"], serde_json::Value::Bool(false), "窗口 {} 必须设置 \"create\": false", w["label"]);
+        }
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    append_crash_log("进程启动");
+    // 任何线程 panic 都会让整个程序退出（panic = "abort"），先把原因写下来
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("?").to_string();
+        append_crash_log(&format!("PANIC thread={thread} at {loc}: {msg}"));
+        default_hook(info);
+    }));
+    let result = tauri::Builder::default()
         // 必须最先注册：重复启动时只唤出已有窗口
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app, None);
@@ -749,10 +820,16 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            append_crash_log("setup: 开始");
             let handle = app.handle().clone();
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let conn = db::open(&dir.join("synapse.db"))?;
+            let conn = db::open(&dir.join("synapse.db")).map_err(|e| {
+                let msg = format!("打开或升级数据库失败：{e}");
+                append_crash_log(&msg); // 对话框在 run() 返回错误后统一弹
+                e
+            })?;
+            append_crash_log("setup: 数据库已打开");
             let hotkey = db::get_setting(&conn, HOTKEY_KEY).unwrap_or_else(|| DEFAULT_HOTKEY.to_string());
             review::ensure_anchor(&conn);
             let search_hotkey =
@@ -770,6 +847,14 @@ pub fn run() {
                 backfill_state: Mutex::new(BackfillStatus::default()),
                 embedding_running: AtomicBool::new(false),
             });
+
+            // 窗口在 tauri.conf.json 里设为 "create": false，到这里（AppState 已注册）才创建。
+            // 否则网页可能在 setup 完成前就调用命令，命令里的 app.state() 会直接 panic，
+            // 发行版 panic = "abort"，表现为双击后程序闪退（0.6.0 的问题）。
+            for cfg in app.config().app.windows.clone() {
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+            }
+            append_crash_log("setup: 窗口已创建");
 
             build_tray(&handle)?;
 
@@ -795,6 +880,7 @@ pub fn run() {
                 show_main(&handle, None);
             }
             review::spawn_scheduler(handle.clone());
+            append_crash_log("setup: 完成");
             Ok(())
         })
         .on_window_event(|win, ev| match ev {
@@ -865,6 +951,11 @@ pub fn run() {
             review::ai_suggest_categories,
             review::ai_summary,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 Synapse 笔记失败");
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        let msg = format!("启动失败：{e}");
+        append_crash_log(&msg);
+        show_fatal(&msg);
+        std::process::exit(1);
+    }
 }
