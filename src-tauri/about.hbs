@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Synapse 笔记：第三方许可声明</title>
+<style>
+body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; max-width: 960px; margin: 0 auto; padding: 24px; line-height: 1.5; }
+pre { white-space: pre-wrap; background: #f4f4f4; padding: 12px; font-size: 12px; }
+li { margin: 2px 0; }
+</style>
+</head>
+<body>
+<h1>第三方许可声明</h1>
+<p>Synapse 笔记本身以 GNU AGPL-3.0-or-later 发布（见同目录 LICENSE.txt）。它使用了以下开源组件，各组件按其原许可证使用。</p>
+<h2>许可证一览</h2>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a>（{{count}} 个组件）</li>
+{{/each}}
+</ul>
+<h2>许可证全文与对应组件</h2>
+{{#each licenses}}
+<h3 id="{{id}}">{{name}}</h3>
+<ul>
+{{#each used_by}}
+<li>{{crate.name}} {{crate.version}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

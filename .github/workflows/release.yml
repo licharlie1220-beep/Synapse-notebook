@@ -45,6 +45,15 @@ jobs:
           if (-not (Test-Path "docs/releases/v$v.md")) { throw "缺少发布说明 docs/releases/v$v.md" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      # 按当前 Cargo.lock 重新生成第三方许可声明，随安装包一起分发
+      - name: Third-party notices
+        working-directory: src-tauri
+        run: cargo about generate --locked about.hbs -o THIRD-PARTY-NOTICES.html
+
       - name: Build installer
         run: npx tauri build
 
@@ -56,7 +65,12 @@ jobs:
           $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item $exe.FullName "dist/Synapse-Notebook-$v-setup.exe"
-          (Get-FileHash "dist/Synapse-Notebook-$v-setup.exe" -Algorithm SHA256).Hash | Out-File -Encoding ascii "dist/Synapse-Notebook-$v-setup.exe.sha256"
+          # 再放一份不带版本号的同一文件，官网可以永久链接
+          # https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest/download/Synapse-Notebook-setup.exe
+          Copy-Item $exe.FullName "dist/Synapse-Notebook-setup.exe"
+          foreach ($f in "Synapse-Notebook-$v-setup.exe", "Synapse-Notebook-setup.exe") {
+            (Get-FileHash "dist/$f" -Algorithm SHA256).Hash | Out-File -Encoding ascii "dist/$f.sha256"
+          }
 
       - name: Create draft release
         shell: pwsh

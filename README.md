@@ -41,7 +41,7 @@ Windows 托盘小工具：在任意窗口选中文字，按快捷键，一键存
 
 ## 安装
 
-从 [Releases](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest) 下载 `Synapse-Notebook-x.y.z-setup.exe` 运行即可。浏览器和 SmartScreen 的提示、升级和卸载见 [安装说明](docs/INSTALL.md)。
+[直接下载最新版安装包](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest/download/Synapse-Notebook-setup.exe)（这个链接始终指向最新正式版），或在 [Releases](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest) 页面下载带版本号的 `Synapse-Notebook-x.y.z-setup.exe`，两者是同一个文件。浏览器和 SmartScreen 的提示、升级和卸载见 [安装说明](docs/INSTALL.md)。
 
 想试最新的开发版：仓库 **Actions** → 最新一次成功的 “Build Windows installer” → 页面底部 **Artifacts**。
 
@@ -49,7 +49,7 @@ Windows 托盘小工具：在任意窗口选中文字，按快捷键，一键存
 
 1. 改 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号，写好 `docs/releases/vX.Y.Z.md`，合并到 main。
 2. 打开 **Actions → Release → Run workflow**。它会打包并创建一个**草稿** Release。
-3. 在 Releases 页面检查草稿，点 **Publish release** 公开，同时生成 `vX.Y.Z` 标签。
+3. 在 Releases 页面检查草稿，点 **Publish release** 公开，同时生成 `vX.Y.Z` 标签。草稿里有两份相同的安装包：带版本号的和固定名 `Synapse-Notebook-setup.exe`（供官网固定下载链接用），都要保留。
 
 ## 已知局限
 
@@ -89,3 +89,21 @@ cd src-tauri && cargo test --lib
 3. **第三期**：在工具内描述任务，用 Gemini 检索相关技能；全部内容通过同步文件夹备份到 Google Drive，知识分类归档。
 4. **0.5**：下一个就办、记下原因、星标。
 5. **0.6**（当前）：长摘录的 AI 摘要、按“当前主攻方向”的相关度排序（用向量或关键词实时计算，不在入库时打分）。
+
+## 开源协议与商业授权
+
+Synapse 笔记是自由开源软件，以 [GNU AGPL-3.0-or-later](LICENSE) 发布。Copyright (C) 2026 licharlie1220-beep。
+
+- **任何人都可以免费使用**，个人和商业使用都可以，不需要申请或付费。
+- 可以自由查看、修改源码，也可以再分发（包括收费分发）；但**修改后分发的版本必须同样以 AGPL-3.0 开源**，并保留原作者的版权声明。通过网络向他人提供修改版时，也要向这些用户提供对应源码。
+- **想把本项目代码集成进闭源产品**，或需要 AGPL 以外的授权条款，请联系作者获取商业授权（在本仓库开 Issue 说明来意即可）。
+- 安装包附带的第三方组件按各自的原许可证使用，声明见安装目录下的 `THIRD-PARTY-NOTICES.html`。
+- 0.6.2 及更早的版本以 MIT 协议发布，已发布的版本仍适用 MIT；此后的版本适用 AGPL-3.0-or-later。
+
+### 名称与图标
+
+“Synapse 笔记”这个名称和应用图标代表本项目的官方版本，不随开源协议授权。修改后再分发的版本请换用其他名称和图标，避免让用户误以为是官方版本；如实说明“基于 Synapse 笔记修改”没有问题。
+
+## 参与贡献
+
+欢迎提 Issue 和 PR。提交 PR 前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)：首次贡献需要同意其中的贡献者授权条款。

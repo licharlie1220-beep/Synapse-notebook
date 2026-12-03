@@ -2,6 +2,7 @@
   "name": "synapse-notebook",
   "private": true,
   "version": "0.6.2",
+  "license": "AGPL-3.0-or-later",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

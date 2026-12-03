@@ -3,6 +3,9 @@ name = "synapse-notebook"
 version = "0.6.2"
 description = "Synapse 笔记：划词采集灵感 / 技能 / 知识"
 edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+repository = "https://github.com/licharlie1220-beep/Synapse-notebook"
 
 [lib]
 name = "synapse_lib"

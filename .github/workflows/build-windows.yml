@@ -30,6 +30,15 @@ jobs:
         working-directory: src-tauri
         run: cargo test --lib
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      # 按当前 Cargo.lock 重新生成第三方许可声明，随安装包一起分发
+      - name: Third-party notices
+        working-directory: src-tauri
+        run: cargo about generate --locked about.hbs -o THIRD-PARTY-NOTICES.html
+
       - name: Build installer
         run: npx tauri build
 
