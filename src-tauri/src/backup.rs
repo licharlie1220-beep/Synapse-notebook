@@ -260,6 +260,7 @@ mod tests {
             tags: vec![],
             done_at: None,
             reviewed_at: None,
+            starred: false,
         }
     }
 
