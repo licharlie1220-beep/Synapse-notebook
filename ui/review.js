@@ -471,7 +471,8 @@ function renderAiSection(sec, ai, pick) {
     <ul class="tips">
       ${help.tips.map((t) => `<li>${t}</li>`).join("")}
       <li>密钥保存在 Windows 凭据管理器，不写入数据文件，也不会进备份。</li>
-      <li>开启“自动生成摘要”时，超过 100 字的正文会在后台发送给当前 AI 服务（不发来源窗口标题）；关闭后仅在你手动点击时发送。</li>
+      <li>开启“自动生成摘要”时，超过 100 字的正文会在后台发送给当前 AI 服务（不发来源窗口标题）；关闭后不再自动发送摘要请求。</li>
+      <li>点 AI 建议、找技能，或把列表切到“与主攻方向相关”排序时，相关笔记的正文、原因和标签也会发送给 AI 服务（向量算一次存在本地）。介意的话不要配置，或不用这些功能。</li>
     </ul>
     ${isCurrent && ai.configured ? `
       <div class="ai-backfill">
