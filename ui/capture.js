@@ -1,25 +1,47 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const LABELS = { inspiration: "灵感", skill: "技能", knowledge: "知识" };
-const ORDER = ["inspiration", "skill", "knowledge"];
+const LABELS = { inspiration: "灵感", skill: "技能", knowledge: "知识", action: "下一个就办" };
+const ORDER = ["inspiration", "skill", "knowledge", "action"];
+const LAST_KEY = "synapse-last-category";
 const app = document.getElementById("app");
 let current = null;
 let hideTimer = null;
+let actionFull = false; // “下一个就办”已满（弹出时查询一次）
+let fullPrompt = false; // 正在显示“已满”提示
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function lastCategory() {
+  try {
+    const c = localStorage.getItem(LAST_KEY);
+    if (ORDER.includes(c)) return c;
+  } catch (_) {}
+  return "inspiration";
+}
+
+function rememberCategory(c) {
+  try { localStorage.setItem(LAST_KEY, c); } catch (_) {}
+}
+
 function hide() {
   clearTimeout(hideTimer);
   current = null;
+  fullPrompt = false;
   invoke("hide_capture");
 }
 
-function render(cap) {
+function whyInput() {
+  return document.getElementById("why");
+}
+
+function render(cap, keepWhy) {
   clearTimeout(hideTimer);
+  const why = keepWhy ?? "";
   current = cap;
+  fullPrompt = false;
   if (!cap) { app.innerHTML = ""; return; }
   if (!cap.text) {
     app.innerHTML = `<div class="error">${esc(cap.error || "没有取到文字")}</div><div class="hint">Esc 关闭</div>`;
@@ -27,19 +49,43 @@ function render(cap) {
     return;
   }
   const src = [cap.source_app, cap.source_title].filter(Boolean).join(" · ");
+  const last = LABELS[lastCategory()];
   app.innerHTML = `
     <div class="preview">${esc(cap.text)}</div>
     ${src ? `<div class="source" title="${esc(src)}">来自 ${esc(src)}</div>` : ""}
+    <input id="why" class="why" maxlength="200" tabindex="-1" autocomplete="off"
+      placeholder="按 Tab 写一句为什么记它（可选），Enter 存为「${esc(last)}」" value="${esc(why)}" />
     <div class="buttons">
-      ${ORDER.map((c, i) => `<button class="b-${c}" data-cat="${c}">${LABELS[c]}<kbd>${i + 1}</kbd></button>`).join("")}
+      ${ORDER.map((c, i) => `<button class="b-${c}${c === "action" && actionFull ? " full" : ""}" data-cat="${c}" tabindex="-1"
+        title="${c === "action" && actionFull ? "已满，先完成或降级一项" : ""}">${LABELS[c]}<kbd>${i + 1}</kbd></button>`).join("")}
     </div>
-    <div class="hint">按 1 / 2 / 3 快速保存，Esc 取消</div>`;
+    <div class="hint">按 1–4 直接保存 · Tab 写原因 · Esc 取消</div>`;
   app.querySelectorAll("button[data-cat]").forEach((b) => b.addEventListener("click", () => save(b.dataset.cat)));
+  // 光标默认不在输入框里，数字键照旧直接保存
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
 }
 
-async function save(category) {
+function showFull(cap, why) {
+  fullPrompt = true;
+  current = cap;
+  app.innerHTML = `
+    <div class="full-box">
+      <div>“下一个就办”已有 5 项没完成。先在主窗口完成或降级一项，或者这次先存为灵感。</div>
+      <div class="row">
+        <button class="primary" id="to-insp">改存为灵感<kbd> 1</kbd></button>
+        <button id="back">返回<kbd> Esc</kbd></button>
+      </div>
+    </div>`;
+  document.getElementById("to-insp").onclick = () => save("inspiration", why);
+  document.getElementById("back").onclick = () => render(cap, why);
+  app.dataset.why = why;
+}
+
+async function save(category, whyOverride) {
   if (!current?.text) return;
   const cap = current;
+  const why = (whyOverride ?? whyInput()?.value ?? "").trim();
+  if (category === "action" && actionFull) return showFull(cap, why);
   current = null; // 防止连按重复保存
   try {
     await invoke("save_note", {
@@ -47,22 +93,71 @@ async function save(category) {
       content: cap.text,
       sourceTitle: cap.source_title || "",
       sourceApp: cap.source_app || "",
+      note: why,
     });
-    app.innerHTML = `<div class="saved">已存为「${LABELS[category]}」</div>`;
+    rememberCategory(category);
+    app.innerHTML = `<div class="saved">已存为「${LABELS[category]}」${why ? "，附原因" : ""}</div>`;
     hideTimer = setTimeout(hide, 600);
   } catch (e) {
+    const msg = String(e);
+    if (msg.startsWith("ACTION_FULL")) { actionFull = true; return showFull(cap, why); }
     current = cap;
-    app.innerHTML = `<div class="error">保存失败：${esc(e)}</div>`;
-    hideTimer = setTimeout(() => render(cap), 2000);
+    app.innerHTML = `<div class="error">保存失败：${esc(msg)}</div>`;
+    hideTimer = setTimeout(() => render(cap, why), 2000);
   }
 }
 
+function digitIndex(e) {
+  // 用 e.code，避免 Alt/输入法改变 e.key
+  const m = /^(?:Digit|Numpad)([1-4])$/.exec(e.code);
+  return m ? Number(m[1]) - 1 : -1;
+}
+
 document.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return; // 输入法正在组字
+  const i = digitIndex(e);
+
+  if (fullPrompt) {
+    if (e.key === "Escape") { e.preventDefault(); render(current, app.dataset.why || ""); }
+    else if (i === 0 || e.key === "Enter") { e.preventDefault(); save("inspiration", app.dataset.why || ""); }
+    return;
+  }
+
+  const why = whyInput();
+  const inWhy = why && document.activeElement === why;
+  if (inWhy) {
+    if (e.key === "Escape") { e.preventDefault(); why.blur(); return; }
+    if (e.key === "Enter") { e.preventDefault(); save(lastCategory()); return; }
+    if (e.altKey && i >= 0) { e.preventDefault(); save(ORDER[i]); return; }
+    if (e.key === "Tab") { e.preventDefault(); why.blur(); return; }
+    return; // 其余按键正常输入，包括数字
+  }
+
   if (e.key === "Escape") return hide();
-  const i = ["1", "2", "3"].indexOf(e.key);
-  if (i >= 0) save(ORDER[i]);
+  if (e.key === "Tab" && why) { e.preventDefault(); why.focus(); return; }
+  if (i >= 0 && !e.ctrlKey) { e.preventDefault(); save(ORDER[i]); }
 });
 
-listen("capture", (ev) => render(ev.payload));
+async function refreshActionFull() {
+  try {
+    const q = await invoke("list_actions", { doneLimit: 0 });
+    actionFull = q.open >= q.limit;
+  } catch (_) {
+    actionFull = false; // 查不到就交给保存时的校验
+  }
+}
+
+// 先立刻显示（不让查询拖慢按键），查到“已满”再把第 4 个按钮变灰
+async function onCapture(cap) {
+  render(cap);
+  await refreshActionFull();
+  const b = app.querySelector('button[data-cat="action"]');
+  if (b) {
+    b.classList.toggle("full", actionFull);
+    b.title = actionFull ? "已满，先完成或降级一项" : "";
+  }
+}
+
+listen("capture", (ev) => onCapture(ev.payload));
 // 窗口刚加载时可能错过了事件，主动取一次
-invoke("get_pending_capture").then((cap) => { if (cap && !current) render(cap); });
+invoke("get_pending_capture").then((cap) => { if (cap && !current) onCapture(cap); });

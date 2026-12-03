@@ -125,7 +125,7 @@ function srcLine(n) {
 
 function renderInspirations(body) {
   body.innerHTML = `
-    <p class="muted">逐条决定：排进下周（排期只是你写给自己的文字，不会提醒）、先留着、或者丢弃。</p>
+    <p class="muted">逐条决定：排进下周（排期只是你写给自己的文字，不会提醒）、升为“下一个就办”（置顶，最多 5 项）、先留着、或者丢弃。</p>
     ${rv.items.map((n) => `
       <div class="card" data-id="${n.id}">
         ${n.status === "planned" ? `<div class="extra">上次排期未完成：${esc(n.review_week || "")} ${esc(n.plan_text || "")}</div>` : ""}
@@ -135,6 +135,7 @@ function renderInspirations(body) {
         <div class="edit-row">
           <input data-f="plan" placeholder="排期，例如：周三晚上 / 周末上午" value="${esc(n.status === "planned" ? n.plan_text || "" : "")}" style="flex:1" />
           <button class="primary" data-act="plan">排进下周</button>
+          <button data-act="promote" title="放进主窗口顶部的置顶区，不进下周待办">升为就办</button>
           <button data-act="keep">先留着</button>
           ${n.status === "planned" ? `<button data-act="done">已完成</button>` : ""}
           <button class="danger" data-act="archive">丢弃</button>
@@ -152,10 +153,11 @@ function renderInspirations(body) {
         if (act === "keep") await invoke("keep_for_later", { id });
         if (act === "archive") await invoke("archive_note", { id });
         if (act === "done") await invoke("set_done", { id, done: true });
+        if (act === "promote") await invoke("promote_to_action", { id });
         card.remove();
         if (!body.querySelector(".card")) renderStep(); else renderTabs();
       } catch (e) {
-        card.querySelector('[data-f="err"]').textContent = String(e);
+        card.querySelector('[data-f="err"]').textContent = String(e).replace(/^ACTION_FULL：/, "");
       }
     }));
   });
@@ -313,7 +315,7 @@ async function renderHistory() {
     if (!list.length) return;
     el.innerHTML = `<h3>往期回顾</h3>` + list.map((r) => `
       <details class="card">
-        <summary>${esc(r.period)} · 排期 ${r.stats.planned ?? 0} · 技能 ${r.stats.skills ?? 0} · 知识 ${r.stats.knowledge ?? 0}</summary>
+        <summary>${esc(r.period)} · 排期 ${r.stats.planned ?? 0}${r.stats.promoted ? ` · 就办 ${r.stats.promoted}` : ""} · 技能 ${r.stats.skills ?? 0} · 知识 ${r.stats.knowledge ?? 0}</summary>
         <div class="content" style="margin-top:6px">${esc(r.summary || "（没有写小结）")}</div>
       </details>`).join("");
   } catch (e) {

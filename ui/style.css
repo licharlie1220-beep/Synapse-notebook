@@ -9,6 +9,7 @@
   --c-inspiration: #d98a1f;
   --c-skill: #2f8f5b;
   --c-knowledge: #3a5bd9;
+  --c-action: #c4467a;
   --radius: 8px;
   color-scheme: light;
 }
@@ -24,6 +25,7 @@
     --c-inspiration: #e8a64a;
     --c-skill: #5cbf88;
     --c-knowledge: #7d97f0;
+    --c-action: #e07aa0;
     color-scheme: dark;
   }
 }
@@ -69,4 +71,5 @@ input, textarea, select {
 .badge.inspiration { background: var(--c-inspiration); }
 .badge.skill { background: var(--c-skill); }
 .badge.knowledge { background: var(--c-knowledge); }
+.badge.action { background: var(--c-action); }
 .muted { color: var(--muted); }

@@ -124,7 +124,7 @@ fn show_capture(app: &AppHandle, cap: Capture) {
         let (cx, cy) = (cursor.x, cursor.y);
         let monitor = app.monitor_from_point(cx, cy).ok().flatten();
         let scale = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
-        let (w, h) = (360.0 * scale, 190.0 * scale);
+        let (w, h) = (400.0 * scale, 236.0 * scale);
         let (mut x, mut y) = (cx + 12.0 * scale, cy + 16.0 * scale);
         if let Some(m) = monitor {
             let (mx, my) = (m.position().x as f64, m.position().y as f64);
@@ -164,12 +164,19 @@ fn save_note(
     content: String,
     source_title: String,
     source_app: String,
+    note: Option<String>,
 ) -> CmdResult<db::Note> {
     let note = {
         let conn = state.db.lock().unwrap();
         db::insert_note(
             &conn,
-            db::NewNote { category: &category, content: &content, source_title: &source_title, source_app: &source_app },
+            db::NewNote {
+                category: &category,
+                content: &content,
+                source_title: &source_title,
+                source_app: &source_app,
+                note: note.as_deref().unwrap_or(""),
+            },
         )?
     };
     *state.pending.lock().unwrap() = None;
@@ -178,8 +185,65 @@ fn save_note(
 }
 
 #[tauri::command]
-fn list_notes(state: State<AppState>, category: Option<String>, query: Option<String>) -> CmdResult<Vec<db::Note>> {
-    db::list_notes(&state.db.lock().unwrap(), category.as_deref(), query.as_deref())
+fn list_notes(
+    state: State<AppState>,
+    category: Option<String>,
+    query: Option<String>,
+    starred_first: Option<bool>,
+) -> CmdResult<Vec<db::Note>> {
+    db::list_notes(&state.db.lock().unwrap(), category.as_deref(), query.as_deref(), starred_first.unwrap_or(false))
+}
+
+// ---------- 命令：下一个就办、星标、动机（0.5） ----------
+
+#[derive(Serialize)]
+struct ActionQueue {
+    limit: i64,
+    open: i64,
+    items: Vec<db::Note>,
+}
+
+/// 置顶区数据：未完成的全部 + 最近完成的 done_limit 条。
+#[tauri::command]
+fn list_actions(state: State<AppState>, done_limit: Option<i64>) -> CmdResult<ActionQueue> {
+    let conn = state.db.lock().unwrap();
+    Ok(ActionQueue {
+        limit: db::ACTION_LIMIT,
+        open: db::open_action_count(&conn, None)?,
+        items: db::list_actions(&conn, done_limit.unwrap_or(3))?,
+    })
+}
+
+#[tauri::command]
+fn set_action_done(app: AppHandle, state: State<AppState>, id: String, done: bool) -> CmdResult<db::Note> {
+    let n = db::set_action_done(&state.db.lock().unwrap(), &id, done)?;
+    notify_changed(&app);
+    Ok(n)
+}
+
+#[tauri::command]
+fn promote_to_action(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<db::Note> {
+    let n = db::promote_to_action(&state.db.lock().unwrap(), &id)?;
+    notify_changed(&app);
+    Ok(n)
+}
+
+#[tauri::command]
+fn demote_to_inspiration(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<db::Note> {
+    let n = db::demote_to_inspiration(&state.db.lock().unwrap(), &id)?;
+    notify_changed(&app);
+    Ok(n)
+}
+
+#[tauri::command]
+fn set_starred(state: State<AppState>, id: String, starred: bool) -> CmdResult<db::Note> {
+    // 不发 notes-changed：前端就地更新这一张卡片，避免整个列表重排、滚动跳动
+    db::set_starred(&state.db.lock().unwrap(), &id, starred)
+}
+
+#[tauri::command]
+fn set_note_text(state: State<AppState>, id: String, note: String) -> CmdResult<db::Note> {
+    db::set_note_text(&state.db.lock().unwrap(), &id, &note)
 }
 
 #[tauri::command]
@@ -462,6 +526,12 @@ pub fn run() {
             pause_hotkey,
             set_autostart,
             take_pending_query,
+            list_actions,
+            set_action_done,
+            promote_to_action,
+            demote_to_inspiration,
+            set_starred,
+            set_note_text,
             skills::search_skills,
             backup::backup_status,
             backup::backup_choose_dir,

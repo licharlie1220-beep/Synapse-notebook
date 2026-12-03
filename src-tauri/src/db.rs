@@ -10,7 +10,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const CATEGORIES: [&str; 3] = ["inspiration", "skill", "knowledge"];
+pub const CATEGORIES: [&str; 4] = ["inspiration", "skill", "knowledge", "action"];
+/// 每周回顾只处理这三类；“下一个就办”（action）不进回顾流。
+pub const REVIEW_CATEGORIES: [&str; 3] = ["inspiration", "skill", "knowledge"];
+/// “下一个就办”同时未完成的上限，防止堆积。
+pub const ACTION_LIMIT: i64 = 5;
+/// 满了时返回的错误以此开头，前端据此显示“改存为灵感”。
+pub const ACTION_FULL: &str = "ACTION_FULL";
 
 /// 每次结构变化追加一条迁移，PRAGMA user_version 记录已执行到哪一条。
 const MIGRATIONS: &[&str] = &[
@@ -66,6 +72,47 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE notes ADD COLUMN embedded_at INTEGER;
     "#,
+    // v4（0.5）：新增“下一个就办”分类（action）和手动星标。
+    // SQLite 不能修改 CHECK 约束，只能重建表；列顺序与旧表一致，数据原样复制。
+    // action 的状态：inbox = 未完成，done = 已完成（done_at 记完成时间）。
+    r#"
+    CREATE TABLE notes_v4 (
+        id                 TEXT PRIMARY KEY,
+        category           TEXT NOT NULL CHECK (category IN ('inspiration','skill','knowledge','action')),
+        content            TEXT NOT NULL,
+        note               TEXT NOT NULL DEFAULT '',
+        source_title       TEXT NOT NULL DEFAULT '',
+        source_app         TEXT NOT NULL DEFAULT '',
+        source_url         TEXT,
+        created_at         INTEGER NOT NULL,
+        updated_at         INTEGER NOT NULL,
+        deleted_at         INTEGER,
+        status             TEXT NOT NULL DEFAULT 'inbox',
+        review_week        TEXT,
+        plan_text          TEXT,
+        knowledge_category TEXT,
+        tags               TEXT NOT NULL DEFAULT '[]',
+        embedding          BLOB,
+        embedding_model    TEXT,
+        remote_id          TEXT,
+        synced_at          INTEGER,
+        reviewed_at        INTEGER,
+        done_at            INTEGER,
+        embedded_at        INTEGER,
+        starred            INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO notes_v4 (id, category, content, note, source_title, source_app, source_url, created_at, updated_at,
+        deleted_at, status, review_week, plan_text, knowledge_category, tags, embedding, embedding_model, remote_id,
+        synced_at, reviewed_at, done_at, embedded_at)
+    SELECT id, category, content, note, source_title, source_app, source_url, created_at, updated_at,
+        deleted_at, status, review_week, plan_text, knowledge_category, tags, embedding, embedding_model, remote_id,
+        synced_at, reviewed_at, done_at, embedded_at FROM notes;
+    DROP TABLE notes;
+    ALTER TABLE notes_v4 RENAME TO notes;
+    CREATE INDEX idx_notes_category ON notes(category, created_at DESC);
+    CREATE INDEX idx_notes_status   ON notes(status);
+    CREATE INDEX idx_notes_updated  ON notes(updated_at);
+    "#,
 ];
 
 pub fn now_ms() -> i64 {
@@ -112,10 +159,13 @@ pub struct Note {
     pub tags: Vec<String>,
     pub done_at: Option<i64>,
     pub reviewed_at: Option<i64>,
+    pub starred: bool,
 }
 
 const NOTE_COLUMNS: &str = "id, category, content, note, source_title, source_app, source_url, \
-    created_at, updated_at, status, review_week, plan_text, knowledge_category, tags, done_at, reviewed_at";
+    created_at, updated_at, status, review_week, plan_text, knowledge_category, tags, done_at, reviewed_at, starred";
+/// NOTE_COLUMNS 的列数；在它后面追加的列从这个下标开始读。
+const NOTE_NCOLS: usize = 17;
 
 fn row_to_note(r: &Row) -> rusqlite::Result<Note> {
     let tags_json: String = r.get(13)?;
@@ -136,6 +186,7 @@ fn row_to_note(r: &Row) -> rusqlite::Result<Note> {
         tags: serde_json::from_str(&tags_json).unwrap_or_default(),
         done_at: r.get(14)?,
         reviewed_at: r.get(15)?,
+        starred: r.get::<_, i64>(16)? != 0,
     })
 }
 
@@ -144,6 +195,26 @@ pub struct NewNote<'a> {
     pub content: &'a str,
     pub source_title: &'a str,
     pub source_app: &'a str,
+    /// 采集时写的“为什么记它”，存进 note（备注）字段
+    pub note: &'a str,
+}
+
+/// 未完成的“下一个就办”条数（exclude 用于排除正在改动的那一条）。
+pub fn open_action_count(conn: &Connection, exclude: Option<&str>) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL AND category = 'action' AND status != 'done'
+           AND id != COALESCE(?1, '')",
+        [exclude],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn ensure_action_room(conn: &Connection, exclude: Option<&str>) -> Result<(), String> {
+    if open_action_count(conn, exclude)? >= ACTION_LIMIT {
+        return Err(format!("{ACTION_FULL}：“下一个就办”已有 {ACTION_LIMIT} 项未完成，先完成或降级一项。"));
+    }
+    Ok(())
 }
 
 pub fn insert_note(conn: &Connection, n: NewNote) -> Result<Note, String> {
@@ -154,12 +225,15 @@ pub fn insert_note(conn: &Connection, n: NewNote) -> Result<Note, String> {
     if content.is_empty() {
         return Err("内容为空".into());
     }
+    if n.category == "action" {
+        ensure_action_room(conn, None)?;
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let ts = now_ms();
     conn.execute(
-        "INSERT INTO notes (id, category, content, source_title, source_app, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![id, n.category, content, n.source_title, n.source_app, ts],
+        "INSERT INTO notes (id, category, content, note, source_title, source_app, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![id, n.category, content, n.note.trim(), n.source_title, n.source_app, ts],
     )
     .map_err(|e| e.to_string())?;
     get_note(conn, &id)?.ok_or_else(|| "保存后读取失败".into())
@@ -175,16 +249,21 @@ pub fn get_note(conn: &Connection, id: &str) -> Result<Option<Note>, String> {
     .map_err(|e| e.to_string())
 }
 
+/// category 为空且不搜索时列出灵感/技能/知识（“下一个就办”在置顶区单独显示）。
 pub fn list_notes(
     conn: &Connection,
     category: Option<&str>,
     query: Option<&str>,
+    starred_first: bool,
 ) -> Result<Vec<Note>, String> {
     let mut sql = format!("SELECT {NOTE_COLUMNS} FROM notes WHERE deleted_at IS NULL");
     let mut args: Vec<String> = Vec::new();
     if let Some(c) = category.filter(|c| !c.is_empty()) {
         args.push(c.to_string());
         sql.push_str(&format!(" AND category = ?{}", args.len()));
+    } else if query.map(str::trim).unwrap_or("").is_empty() {
+        // 不搜索时，“全部”不含下一个就办（它们在置顶区）；搜索时一起搜
+        sql.push_str(" AND category != 'action'");
     }
     if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
         // LIKE 对中文比 FTS5 默认分词更可靠；数据量在万条以内足够快。
@@ -195,7 +274,11 @@ pub fn list_notes(
             " AND (content LIKE ?{i} ESCAPE '\\' OR note LIKE ?{i} ESCAPE '\\' OR source_title LIKE ?{i} ESCAPE '\\')"
         ));
     }
-    sql.push_str(" ORDER BY created_at DESC LIMIT 1000");
+    sql.push_str(if starred_first {
+        " ORDER BY starred DESC, created_at DESC LIMIT 1000"
+    } else {
+        " ORDER BY created_at DESC LIMIT 1000"
+    });
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), row_to_note)
@@ -215,6 +298,14 @@ pub fn update_note(
     }
     if content.trim().is_empty() {
         return Err("内容不能为空".into());
+    }
+    let cur = get_note(conn, id)?.ok_or("记录不存在或已删除")?;
+    if cur.category != category && (category == "action" || cur.category == "action") {
+        // 改进或改出“下一个就办”：状态重置为未处理，避免带着旧分类的状态（已排期/已完成）
+        if category == "action" {
+            ensure_action_room(conn, Some(id))?;
+        }
+        set_fields(conn, id, "status = 'inbox', done_at = NULL, review_week = NULL, plan_text = NULL", &[])?;
     }
     let changed = conn
         .execute(
@@ -332,6 +423,66 @@ pub fn set_done(conn: &Connection, id: &str, done: bool) -> Result<Note, String>
 
 pub fn set_plan_text(conn: &Connection, id: &str, plan_text: &str) -> Result<Note, String> {
     set_fields(conn, id, "plan_text = ?3", &[&plan_text.trim()])
+}
+
+// ---------- 0.5：下一个就办、星标 ----------
+
+/// 置顶区：未完成在前（按加入时间），再附上最近完成的若干条。
+pub fn list_actions(conn: &Connection, done_limit: i64) -> Result<Vec<Note>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT * FROM (SELECT {NOTE_COLUMNS} FROM notes
+               WHERE deleted_at IS NULL AND category = 'action' AND status != 'done' ORDER BY created_at ASC)
+             UNION ALL
+             SELECT * FROM (SELECT {NOTE_COLUMNS} FROM notes
+               WHERE deleted_at IS NULL AND category = 'action' AND status = 'done' ORDER BY done_at DESC LIMIT ?1)"
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([done_limit], row_to_note).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// 勾选完成 / 取消完成。取消完成时也要受上限约束。
+pub fn set_action_done(conn: &Connection, id: &str, done: bool) -> Result<Note, String> {
+    let cur = get_note(conn, id)?.ok_or("记录不存在")?;
+    if cur.category != "action" {
+        return Err("不是“下一个就办”的条目".into());
+    }
+    if done {
+        set_fields(conn, id, "status = 'done', done_at = ?2", &[])
+    } else {
+        ensure_action_room(conn, Some(id))?;
+        set_fields(conn, id, "status = 'inbox', done_at = NULL", &[])
+    }
+}
+
+/// 灵感 → 下一个就办（周回顾里或灵感列表里升级）。会清掉原来的下周排期。
+pub fn promote_to_action(conn: &Connection, id: &str) -> Result<Note, String> {
+    let cur = get_note(conn, id)?.ok_or("记录不存在")?;
+    if cur.category == "action" {
+        return Ok(cur);
+    }
+    ensure_action_room(conn, Some(id))?;
+    set_fields(
+        conn,
+        id,
+        "category = 'action', status = 'inbox', review_week = NULL, plan_text = NULL, done_at = NULL, reviewed_at = ?2",
+        &[],
+    )
+}
+
+/// 下一个就办 → 灵感：回到待回顾，下次周回顾再处理。
+pub fn demote_to_inspiration(conn: &Connection, id: &str) -> Result<Note, String> {
+    set_fields(conn, id, "category = 'inspiration', status = 'inbox', done_at = NULL, reviewed_at = NULL", &[])
+}
+
+pub fn set_starred(conn: &Connection, id: &str, starred: bool) -> Result<Note, String> {
+    set_fields(conn, id, "starred = ?3", &[&(starred as i64)])
+}
+
+/// 只改动机/备注，不动其他字段（卡片上就地编辑用）。
+pub fn set_note_text(conn: &Connection, id: &str, note: &str) -> Result<Note, String> {
+    set_fields(conn, id, "note = ?3", &[&note.trim()])
 }
 
 fn clean_tags(tags: &[String]) -> Vec<String> {
@@ -515,9 +666,9 @@ pub fn skills_for_search(conn: &Connection) -> Result<Vec<SkillRow>, String> {
         .query_map([], |r| {
             Ok(SkillRow {
                 note: row_to_note(r)?,
-                embedding: r.get(16)?,
-                embedding_model: r.get(17)?,
-                embedded_at: r.get(18)?,
+                embedding: r.get(NOTE_NCOLS)?,
+                embedding_model: r.get(NOTE_NCOLS + 1)?,
+                embedded_at: r.get(NOTE_NCOLS + 2)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -539,7 +690,7 @@ pub fn set_embedding(conn: &Connection, id: &str, blob: &[u8], model: &str) -> R
 const EXPORT_COLUMNS: &[&str] = &[
     "id", "category", "content", "note", "source_title", "source_app", "source_url", "created_at",
     "updated_at", "deleted_at", "status", "review_week", "plan_text", "knowledge_category", "tags",
-    "reviewed_at", "done_at",
+    "reviewed_at", "done_at", "starred",
 ];
 const REVIEW_EXPORT_COLUMNS: &[&str] =
     &["id", "period", "target_week", "created_at", "completed_at", "summary", "stats"];
@@ -629,7 +780,18 @@ pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result
             Some(_) => res.updated += 1,
             None => res.inserted += 1,
         }
-        let vals: Vec<rusqlite::types::Value> = EXPORT_COLUMNS.iter().map(|c| json_to_sql(&n[*c])).collect();
+        // 旧版本的备份没有新列（如 starred），用列默认值补上，避免 NOT NULL 报错
+        let vals: Vec<rusqlite::types::Value> = EXPORT_COLUMNS
+            .iter()
+            .map(|c| match (*c, &n[*c]) {
+                ("starred", serde_json::Value::Null) => rusqlite::types::Value::Integer(0),
+                ("starred", serde_json::Value::Bool(b)) => rusqlite::types::Value::Integer(*b as i64),
+                ("note" | "source_title" | "source_app", serde_json::Value::Null) => rusqlite::types::Value::Text(String::new()),
+                ("tags", serde_json::Value::Null) => rusqlite::types::Value::Text("[]".into()),
+                ("status", serde_json::Value::Null) => rusqlite::types::Value::Text("inbox".into()),
+                (_, v) => json_to_sql(v),
+            })
+            .collect();
         tx.execute(&insert_sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
     }
     for r in backup["reviews"].as_array().cloned().unwrap_or_default() {
@@ -682,31 +844,31 @@ mod tests {
         let c = mem();
         let n = insert_note(
             &c,
-            NewNote { category: "skill", content: "  用 SendInput 模拟按键  ", source_title: "MSDN", source_app: "msedge.exe" },
+            NewNote { category: "skill", content: "  用 SendInput 模拟按键  ", source_title: "MSDN", source_app: "msedge.exe", note: "" },
         )
         .unwrap();
         assert_eq!(n.content, "用 SendInput 模拟按键");
         assert_eq!(n.status, "inbox");
-        assert_eq!(list_notes(&c, Some("skill"), None).unwrap().len(), 1);
-        assert_eq!(list_notes(&c, Some("knowledge"), None).unwrap().len(), 0);
-        assert_eq!(list_notes(&c, None, Some("SendInput")).unwrap().len(), 1);
-        assert_eq!(list_notes(&c, None, Some("MSDN")).unwrap().len(), 1);
-        assert_eq!(list_notes(&c, None, Some("100%")).unwrap().len(), 0);
+        assert_eq!(list_notes(&c, Some("skill"), None, false).unwrap().len(), 1);
+        assert_eq!(list_notes(&c, Some("knowledge"), None, false).unwrap().len(), 0);
+        assert_eq!(list_notes(&c, None, Some("SendInput"), false).unwrap().len(), 1);
+        assert_eq!(list_notes(&c, None, Some("MSDN"), false).unwrap().len(), 1);
+        assert_eq!(list_notes(&c, None, Some("100%"), false).unwrap().len(), 0);
 
         let u = update_note(&c, &n.id, "knowledge", "新内容", "备注").unwrap();
         assert_eq!(u.category, "knowledge");
         assert!(u.updated_at >= n.updated_at);
 
         delete_note(&c, &n.id).unwrap();
-        assert!(list_notes(&c, None, None).unwrap().is_empty());
+        assert!(list_notes(&c, None, None, false).unwrap().is_empty());
         assert!(update_note(&c, &n.id, "skill", "x", "").is_err());
     }
 
     #[test]
     fn rejects_bad_input() {
         let c = mem();
-        assert!(insert_note(&c, NewNote { category: "x", content: "a", source_title: "", source_app: "" }).is_err());
-        assert!(insert_note(&c, NewNote { category: "skill", content: "  ", source_title: "", source_app: "" }).is_err());
+        assert!(insert_note(&c, NewNote { category: "x", content: "a", source_title: "", source_app: "", note: "" }).is_err());
+        assert!(insert_note(&c, NewNote { category: "skill", content: "  ", source_title: "", source_app: "", note: "" }).is_err());
     }
 
     #[test]
@@ -719,7 +881,7 @@ mod tests {
     }
 
     fn add(c: &Connection, cat: &str, text: &str) -> Note {
-        insert_note(c, NewNote { category: cat, content: text, source_title: "", source_app: "" }).unwrap()
+        insert_note(c, NewNote { category: cat, content: text, source_title: "", source_app: "", note: "" }).unwrap()
     }
 
     #[test]
@@ -809,7 +971,7 @@ mod tests {
         let mut b = mem();
         let r = import_merge(&mut b, &backup).unwrap();
         assert_eq!(r, ImportResult { inserted: 2, updated: 0, skipped: 0 });
-        assert_eq!(list_notes(&b, None, None).unwrap().len(), 1);
+        assert_eq!(list_notes(&b, None, None, false).unwrap().len(), 1);
         assert_eq!(knowledge_by_category(&b).unwrap()["数据库"].len(), 1);
         assert!(get_review(&b, "2026-11-29").unwrap().is_some());
 
@@ -830,6 +992,130 @@ mod tests {
         assert_eq!(get_note(&b, &k.id).unwrap().unwrap().content, "远端更新");
 
         assert!(import_merge(&mut b, &serde_json::json!({"format": "x"})).is_err());
+    }
+
+    #[test]
+    fn action_queue_limit_and_lifecycle() {
+        let c = mem();
+        let ids: Vec<String> = (0..ACTION_LIMIT).map(|i| add(&c, "action", &format!("行动{i}")).id).collect();
+        assert_eq!(open_action_count(&c, None).unwrap(), ACTION_LIMIT);
+        // 满了：新建、升级、改分类都被拒绝，错误以 ACTION_FULL 开头
+        let e = insert_note(&c, NewNote { category: "action", content: "第六", source_title: "", source_app: "", note: "" }).unwrap_err();
+        assert!(e.starts_with(ACTION_FULL));
+        let insp = add(&c, "inspiration", "灵感");
+        assert!(promote_to_action(&c, &insp.id).unwrap_err().starts_with(ACTION_FULL));
+        assert!(update_note(&c, &insp.id, "action", "灵感", "").unwrap_err().starts_with(ACTION_FULL));
+        // 改自己的内容不受上限影响
+        update_note(&c, &ids[0], "action", "行动0 改", "").unwrap();
+
+        // 完成一条就腾出位置
+        let d = set_action_done(&c, &ids[0], true).unwrap();
+        assert_eq!(d.status, "done");
+        assert!(d.done_at.is_some());
+        let p = promote_to_action(&c, &insp.id).unwrap();
+        assert_eq!((p.category.as_str(), p.status.as_str()), ("action", "inbox"));
+        // 再取消完成会超限
+        assert!(set_action_done(&c, &ids[0], false).unwrap_err().starts_with(ACTION_FULL));
+
+        // 置顶区：未完成按加入顺序在前，已完成在后
+        let list = list_actions(&c, 10).unwrap();
+        assert_eq!(list.len(), 6);
+        assert_eq!(list.last().unwrap().id, ids[0]);
+        assert!(list[..5].iter().all(|n| n.status != "done"));
+
+        // 降级为灵感：回到待回顾，进入下次周回顾
+        let back = demote_to_inspiration(&c, &insp.id).unwrap();
+        assert_eq!((back.category.as_str(), back.status.as_str()), ("inspiration", "inbox"));
+        assert!(review_items(&c, "inspiration", "2026-W49").unwrap().iter().any(|n| n.id == insp.id));
+        // 下一个就办不出现在“全部”列表和回顾里
+        assert!(list_notes(&c, None, None, false).unwrap().iter().all(|n| n.category != "action"));
+        assert_eq!(list_notes(&c, None, Some("行动"), false).unwrap().len(), 5);
+        assert_eq!(list_notes(&c, Some("action"), None, false).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn planned_inspiration_promoted_leaves_todos() {
+        let c = mem();
+        let a = add(&c, "inspiration", "灵感");
+        plan_inspiration(&c, &a.id, "2026-W49", "周三").unwrap();
+        assert_eq!(list_todos(&c).unwrap().len(), 1);
+        let p = promote_to_action(&c, &a.id).unwrap();
+        assert!(p.plan_text.is_none() && p.review_week.is_none());
+        assert!(list_todos(&c).unwrap().is_empty());
+        // 已完成的行动改回别的分类：状态重置，不会冒充“已完成的待办”
+        set_action_done(&c, &a.id, true).unwrap();
+        let n = update_note(&c, &a.id, "inspiration", "灵感", "").unwrap();
+        assert_eq!(n.status, "inbox");
+        assert!(n.done_at.is_none());
+        assert!(list_todos(&c).unwrap().is_empty());
+    }
+
+    #[test]
+    fn why_note_and_star() {
+        let c = mem();
+        let n = insert_note(&c, NewNote { category: "knowledge", content: "原文", source_title: "", source_app: "", note: " 3 月考试用 " }).unwrap();
+        assert_eq!(n.note, "3 月考试用");
+        assert!(!n.starred);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let newer = add(&c, "knowledge", "后记的");
+        set_starred(&c, &n.id, true).unwrap();
+        let plain = list_notes(&c, None, None, false).unwrap();
+        assert_eq!(plain[0].id, newer.id);
+        let starred = list_notes(&c, None, None, true).unwrap();
+        assert_eq!(starred[0].id, n.id);
+        assert!(starred[0].starred);
+        assert_eq!(set_note_text(&c, &n.id, "改了").unwrap().note, "改了");
+        // 动机也能被搜到
+        assert_eq!(list_notes(&c, None, Some("改了"), false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn backup_compat_with_new_fields() {
+        let a = mem();
+        let s = add(&a, "skill", "技能");
+        set_starred(&a, &s.id, true).unwrap();
+        add(&a, "action", "行动");
+        let backup = export_all(&a).unwrap();
+        let mut b = mem();
+        assert_eq!(import_merge(&mut b, &backup).unwrap().inserted, 2);
+        assert!(get_note(&b, &s.id).unwrap().unwrap().starred);
+        assert_eq!(open_action_count(&b, None).unwrap(), 1);
+
+        // 0.4 及更早的备份：没有 starred 列
+        let mut old = backup.clone();
+        for n in old["notes"].as_array_mut().unwrap() {
+            n.as_object_mut().unwrap().remove("starred");
+            n["id"] = format!("old-{}", n["id"].as_str().unwrap()).into();
+        }
+        let mut c2 = mem();
+        assert_eq!(import_merge(&mut c2, &old).unwrap().inserted, 2);
+        assert!(list_notes(&c2, None, None, false).unwrap().iter().all(|n| !n.starred));
+    }
+
+    #[test]
+    fn v3_database_upgrades_to_v4() {
+        // 模拟 0.4 的数据库：只执行前三条迁移，写入数据，再升级
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..3] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", 3).unwrap();
+        c.execute(
+            "INSERT INTO notes (id, category, content, note, created_at, updated_at, status, tags, embedding, embedded_at)
+             VALUES ('x', 'skill', '旧技能', '旧备注', 1, 2, 'reviewed', '[\"Rust\"]', X'0000803F', 3)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        let n = get_note(&c, "x").unwrap().unwrap();
+        assert_eq!((n.content.as_str(), n.note.as_str(), n.status.as_str()), ("旧技能", "旧备注", "reviewed"));
+        assert_eq!(n.tags, vec!["Rust"]);
+        assert!(!n.starred);
+        let row = skills_for_search(&c).unwrap().into_iter().next().unwrap();
+        assert_eq!(row.embedding.as_deref(), Some(&[0u8, 0, 128, 63][..]));
+        assert_eq!(row.embedded_at, Some(3));
+        // 新分类可写入
+        add(&c, "action", "行动");
     }
 
     #[test]

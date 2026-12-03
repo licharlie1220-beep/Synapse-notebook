@@ -229,7 +229,7 @@ pub fn get_review_state(state: State<AppState>) -> CmdResult<ReviewState> {
         .map(|(a, b)| format!("{} – {}", a.format("%-m/%-d"), b.format("%-m/%-d")))
         .unwrap_or_default();
     let mut pending = serde_json::Map::new();
-    for c in db::CATEGORIES {
+    for c in db::REVIEW_CATEGORIES {
         pending.insert(c.into(), json!(db::review_items(&conn, c, &cur.target_week)?.len()));
     }
     Ok(ReviewState {
@@ -362,9 +362,15 @@ fn reviewed_since(conn: &rusqlite::Connection, since: i64) -> CmdResult<Vec<(Str
                     format!("标签：{}", list.join("、"))
                 }
                 ("knowledge", _) => format!("分类：{}", kc.unwrap_or_default()),
+                ("action", _) => "升级为“下一个就办”".into(),
                 _ => status,
             };
-            let label = match cat.as_str() { "inspiration" => "灵感", "skill" => "技能", _ => "知识" };
+            let label = match cat.as_str() {
+                "inspiration" => "灵感",
+                "skill" => "技能",
+                "action" => "下一个就办",
+                _ => "知识",
+            };
             Ok((label.to_string(), r.get::<_, String>(1)?, outcome))
         })
         .map_err(|e| e.to_string())?;
@@ -400,6 +406,7 @@ pub fn complete_review(app: AppHandle, state: State<AppState>, summary: String) 
         "planned": count("灵感", &|o| o.starts_with("排进下周")),
         "kept": count("灵感", &|o| o == "先留着"),
         "archived": count("灵感", &|o| o == "丢弃"),
+        "promoted": count("下一个就办", &|_| true),
         "skills": count("技能", &|_| true),
         "knowledge": count("知识", &|_| true),
     });
