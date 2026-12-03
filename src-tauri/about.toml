@@ -1,0 +1,22 @@
+# cargo-about 配置：生成安装包里附带的第三方许可声明（THIRD-PARTY-NOTICES.html）。
+# 新增依赖如果用了下面没有的许可证，生成会失败，需要先确认它与 AGPL-3.0 兼容再加进来。
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "CC0-1.0",
+]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+# 不列出本项目自己（Cargo.toml 里 publish = false）
+private = { ignore = true }
