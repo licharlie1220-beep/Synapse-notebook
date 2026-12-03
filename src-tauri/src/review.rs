@@ -157,6 +157,7 @@ pub struct AiStatus {
     name: &'static str,
     model: String,
     can_embed: bool,
+    auto_summarize: bool,
     providers: Vec<ProviderStatus>,
 }
 
@@ -216,6 +217,7 @@ fn ai_status_of(conn: &rusqlite::Connection) -> AiStatus {
         name: cur.name(),
         model: me.model.clone(),
         can_embed: me.can_embed,
+        auto_summarize: db::get_auto_summarize(conn),
         providers,
     }
 }

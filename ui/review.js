@@ -471,8 +471,18 @@ function renderAiSection(sec, ai, pick) {
     <ul class="tips">
       ${help.tips.map((t) => `<li>${t}</li>`).join("")}
       <li>密钥保存在 Windows 凭据管理器，不写入数据文件，也不会进备份。</li>
-      <li>点 AI 建议或找技能时，相关笔记内容会发送给所选的 AI 服务。介意的话不要配置。</li>
-    </ul>`;
+      <li>开启“自动生成摘要”时，超过 100 字的正文会在后台发送给当前 AI 服务（不发来源窗口标题）；关闭后不再自动发送摘要请求。</li>
+      <li>点 AI 建议、找技能，或把列表切到“与主攻方向相关”排序时，相关笔记的正文、原因和标签也会发送给 AI 服务（向量算一次存在本地）。介意的话不要配置，或不用这些功能。</li>
+    </ul>
+    ${isCurrent && ai.configured ? `
+      <div class="ai-backfill">
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer">
+          <input type="checkbox" id="ai-auto-sum" ${ai.auto_summarize ? "checked" : ""} />
+          <span>采集或修改超过 100 字的笔记时，自动在后台生成摘要</span>
+          <span class="msg" id="ai-auto-msg" style="margin-top:0"></span>
+        </label>
+        <div id="ai-backfill"></div>
+      </div>` : ""}`;
   const sel = document.getElementById("ai-provider");
   sel.value = id;
   sel.addEventListener("change", () => renderAiSection(sec, ai, sel.value));
@@ -507,6 +517,80 @@ function renderAiSection(sec, ai, pick) {
       renderAiSection(sec, st.ai, id);
     } catch (err) { document.getElementById("ai-msg2").textContent = String(err); }
   });
+  document.getElementById("ai-auto-sum")?.addEventListener("change", async (e) => {
+    const m = document.getElementById("ai-auto-msg");
+    try {
+      const on = await invoke("set_auto_summarize", { enabled: e.target.checked });
+      ai.auto_summarize = on;
+      e.target.checked = on;
+      m.className = "msg ok";
+      m.textContent = on ? "已开启" : "已关闭";
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      m.className = "msg err";
+      m.textContent = String(err);
+    }
+  });
+  if (isCurrent && ai.configured) refreshBackfillBox();
 }
+
+async function refreshBackfillBox(progressOverride) {
+  const box = document.getElementById("ai-backfill");
+  if (!box) return;
+  let st = progressOverride;
+  if (!st || st.eligible === undefined) {
+    try {
+      const full = await invoke("summary_backfill_status");
+      st = progressOverride ? { ...full, ...progressOverride, eligible: full.eligible } : full;
+    } catch (_) {
+      return;
+    }
+  }
+  if (!document.getElementById("ai-backfill")) return;
+  const pct = st.total ? Math.round((st.done / st.total) * 100) : 0;
+  let msg = "";
+  let cls = "muted";
+  if (st.running) {
+    msg = `正在分批生成摘要：${st.done} / ${st.total}（已生成 ${st.enriched} 条）…`;
+  } else if (st.error) {
+    msg = `已停止（${st.done} / ${st.total}）：${st.error}`;
+    cls = "msg err";
+  } else if (st.stopped) {
+    msg = `已中断：完成 ${st.done} / ${st.total}，生成了 ${st.enriched} 条摘要。`;
+  } else if (st.total > 0 && st.done >= st.total) {
+    msg = `补生成完成：共生成 ${st.enriched} 条摘要。`;
+    cls = "msg ok";
+  } else {
+    msg = st.eligible
+      ? `还有 ${st.eligible} 条超过 100 字的旧笔记尚未生成摘要（手动编辑或清除过的不会覆盖）。`
+      : "所有超过 100 字的笔记均已有摘要。";
+  }
+  box.innerHTML = `
+    <div class="edit-row" style="margin-top:0">
+      ${st.running
+        ? `<button id="bf-stop">中断补生成</button>`
+        : `<button id="bf-start" ${st.eligible ? "" : "disabled"}>为旧笔记补生成摘要${st.eligible ? `（${st.eligible}）` : ""}</button>`}
+      <span class="${cls}" style="flex:1;margin-top:0">${esc(msg)}</span>
+    </div>
+    ${st.running ? `<div class="bf-progress"><i style="width:${pct}%"></i></div>` : ""}`;
+  document.getElementById("bf-start")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try {
+      const snap = await invoke("start_summary_backfill");
+      refreshBackfillBox(snap);
+    } catch (err) {
+      refreshBackfillBox({ running: false, done: 0, total: 0, enriched: 0, stopped: false, error: String(err) });
+    }
+  });
+  document.getElementById("bf-stop")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    e.target.textContent = "正在中断…";
+    try { await invoke("stop_summary_backfill"); } catch (_) {}
+  });
+}
+
+listen("summary-backfill-progress", (ev) => {
+  refreshBackfillBox(ev.payload);
+});
 
 refreshReviewBadge();

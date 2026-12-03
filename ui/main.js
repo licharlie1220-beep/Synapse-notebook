@@ -3,11 +3,37 @@ const { listen } = window.__TAURI__.event;
 
 const LABELS = { inspiration: "灵感", skill: "技能", knowledge: "知识", action: "下一个就办" };
 const STAR_KEY = "synapse-star-first";
+const SORT_KEY = "synapse-sort";
 const main = document.getElementById("main");
-const state = { view: "all", query: "", editing: null, confirmDelete: null, expanded: new Set(), editingWhy: null, starFirst: loadStarFirst() };
+const state = {
+  view: "all",
+  query: "",
+  editing: null,
+  confirmDelete: null,
+  expanded: new Set(),
+  editingWhy: null,
+  editingSummary: null,
+  sort: loadSort(),
+  focus: "",
+  notes: new Map(),
+};
+let loadSeq = 0;
 
-function loadStarFirst() {
-  try { return localStorage.getItem(STAR_KEY) === "1"; } catch (_) { return false; }
+function loadSort() {
+  try {
+    const s = localStorage.getItem(SORT_KEY);
+    if (s === "time" || s === "star" || s === "focus") return s;
+    if (localStorage.getItem(STAR_KEY) === "1") return "star";
+  } catch (_) {}
+  return "time";
+}
+
+function hasFocus() {
+  return Boolean(state.focus && state.focus.trim());
+}
+
+function effectiveSort() {
+  return state.sort === "focus" && !hasFocus() ? "time" : state.sort;
 }
 
 /** 去掉后端用来识别“已满”的前缀，只留给人看的话。 */
@@ -31,6 +57,7 @@ function setView(view) {
   state.view = view;
   state.editing = null;
   state.editingWhy = null;
+  state.editingSummary = null;
   state.confirmDelete = null;
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
   if (view === "settings") renderSettings();
@@ -64,18 +91,42 @@ async function refreshCounts() {
 
 // ---------- 笔记列表 ----------
 
-function renderNotesShell() {
+function updateSortControl() {
+  const sel = document.getElementById("sort-mode");
+  if (!sel) return;
+  const opt = sel.querySelector('option[value="focus"]');
+  if (opt) {
+    opt.disabled = !hasFocus();
+    opt.textContent = hasFocus() ? "与主攻方向相关" : "与主攻方向相关（未填）";
+  }
+  sel.value = effectiveSort();
+}
+
+async function renderNotesShell() {
+  try {
+    state.focus = (await invoke("get_focus")) || "";
+  } catch (_) {}
+  if (!NOTE_VIEWS.includes(state.view)) return;
+  const curSort = effectiveSort();
   main.innerHTML = `
     <div class="toolbar">
-      <input id="search" type="search" placeholder="搜索内容、原因或来源…" value="${esc(state.query)}" />
-      <button id="star-first" class="${state.starFirst ? "on" : ""}" title="有星标的排在前面">★ 星标优先</button>
+      <input id="search" type="search" placeholder="搜索内容、摘要、原因或来源…" value="${esc(state.query)}" />
+      <select id="sort-mode" class="sort-select" title="列表排序方式">
+        <option value="time" ${curSort === "time" ? "selected" : ""}>按时间</option>
+        <option value="star" ${curSort === "star" ? "selected" : ""}>★ 星标优先</option>
+        <option value="focus" ${!hasFocus() ? "disabled" : ""} ${curSort === "focus" ? "selected" : ""}>${hasFocus() ? "与主攻方向相关" : "与主攻方向相关（未填）"}</option>
+      </select>
     </div>
+    <div id="rel-status" class="rv-note" hidden></div>
     <div id="pinq"></div>
     <div id="list"></div>`;
-  document.getElementById("star-first").addEventListener("click", (e) => {
-    state.starFirst = !state.starFirst;
-    try { localStorage.setItem(STAR_KEY, state.starFirst ? "1" : "0"); } catch (_) {}
-    e.currentTarget.classList.toggle("on", state.starFirst);
+  document.getElementById("sort-mode").addEventListener("change", (e) => {
+    state.sort = e.target.value;
+    try { localStorage.setItem(SORT_KEY, state.sort); } catch (_) {}
+    if (state.sort !== "focus") {
+      const rel = document.getElementById("rel-status");
+      if (rel) rel.hidden = true;
+    }
     loadNotes();
   });
   const input = document.getElementById("search");
@@ -147,21 +198,31 @@ function bindPinRows(box) {
 }
 
 async function loadNotes() {
+  const seq = ++loadSeq;
   loadPinned();
+  updateSortControl();
   const list = document.getElementById("list");
   if (!list) return;
+  const sort = effectiveSort();
+  if (sort === "focus" && !list.children.length) {
+    list.innerHTML = `<div class="empty">正在按主攻方向计算相关度…</div>`;
+  }
   let notes;
   try {
-    if (state.view === "action") return loadActionView(list);
+    if (state.view === "action") return loadActionView(list, seq);
     notes = await invoke("list_notes", {
       category: state.view === "all" ? null : state.view,
       query: state.query || null,
-      starredFirst: state.starFirst,
+      starredFirst: sort === "star",
+      sort,
     });
   } catch (e) {
+    if (seq !== loadSeq) return;
     list.innerHTML = `<div class="empty">读取失败：${esc(e)}</div>`;
     return;
   }
+  if (seq !== loadSeq) return;
+  state.notes = new Map(notes.map((n) => [n.id, n]));
   if (!notes.length) {
     list.innerHTML = state.query
       ? `<div class="empty">没有匹配的记录</div>`
@@ -173,16 +234,26 @@ async function loadNotes() {
 }
 
 /** “下一个就办”页：未完成 + 全部已完成历史。搜索时按普通卡片列出匹配项。 */
-async function loadActionView(list) {
+async function loadActionView(list, seq) {
+  const sort = effectiveSort();
   if (state.query) {
-    const notes = await invoke("list_notes", { category: "action", query: state.query, starredFirst: state.starFirst });
+    const notes = await invoke("list_notes", {
+      category: "action",
+      query: state.query,
+      starredFirst: sort === "star",
+      sort,
+    });
+    if (seq !== undefined && seq !== loadSeq) return;
+    state.notes = new Map(notes.map((n) => [n.id, n]));
     list.innerHTML = notes.length ? notes.map(renderCard).join("") : `<div class="empty">没有匹配的记录</div>`;
     bindCards();
     return;
   }
   const q = await invoke("list_actions", { doneLimit: 500 });
+  if (seq !== undefined && seq !== loadSeq) return;
   const open = q.items.filter((n) => n.status !== "done");
   const done = q.items.filter((n) => n.status === "done");
+  state.notes = new Map(open.map((n) => [n.id, n]));
   list.innerHTML = `
     <p class="muted">放必须尽快开动的事，最多 ${q.limit} 项，满了要先完成或降为灵感。不进每周回顾，也不会提醒。采集时按 4 加入；每周回顾里也可以把灵感升级进来。</p>
     <div class="pinq" id="act-open">
@@ -219,9 +290,29 @@ function renderCard(n) {
       </div>`;
   }
   const expanded = state.expanded.has(n.id);
+  const hasSum = Boolean(n.ai_summary);
+  const summaryHtml = state.editingSummary === n.id
+    ? `<div class="sum-edit-row">
+         <input data-f="summary" maxlength="160" placeholder="写一句摘要（Enter 保存，Esc 取消）" value="${esc(n.ai_summary || "")}" />
+         <button class="primary" data-act="sum-save">保存</button>
+         ${hasSum ? `<button class="danger" data-act="sum-clear" title="清除摘要">清除</button>` : ""}
+         <button data-act="sum-cancel">取消</button>
+       </div>`
+    : hasSum
+      ? `<div class="sum-row">
+           <div class="ai-summary" data-act="sum-edit" title="点击修改摘要">${esc(n.ai_summary)}</div>
+           <button class="sum-act" data-act="sum-edit" title="修改摘要">编辑</button>
+           <button class="sum-act danger" data-act="sum-clear" title="清除摘要">清除</button>
+         </div>`
+      : "";
+  const clampCls = expanded ? "" : hasSum ? "clamp clamp-2" : "clamp";
+  const relHtml = typeof n.relevance === "number" && n.relevance > 0.05
+    ? `<span class="rel-meter" title="与当前主攻方向相关"><i style="width:${Math.round(n.relevance * 100)}%;opacity:${(0.35 + n.relevance * 0.65).toFixed(2)}"></i></span>`
+    : "";
   return `
     <div class="card" data-id="${n.id}">
-      <div class="content ${expanded ? "" : "clamp"}" data-act="toggle" title="${expanded ? "" : "点击展开"}">${esc(n.content)}</div>
+      ${summaryHtml}
+      <div class="content ${clampCls}" data-act="toggle" title="${expanded ? "点击收起" : "点击展开全文"}">${esc(n.content)}</div>
       ${state.editingWhy === n.id
         ? `<input class="why-edit" data-f="why" maxlength="500" placeholder="为什么记它？Enter 保存，Esc 取消" value="${esc(n.note)}" />`
         : n.note
@@ -231,11 +322,12 @@ function renderCard(n) {
       <div class="meta">
         <button class="star ${n.starred ? "on" : ""}" data-act="star" title="${n.starred ? "取消星标" : "标为重要"}">${n.starred ? "★" : "☆"}</button>
         <span class="badge ${n.category}">${LABELS[n.category] || n.category}</span>
+        ${relHtml}
         <span>${fmtTime(n.created_at)}</span>
         <span class="src" title="${esc(src)}">${esc(src)}</span>
         ${state.confirmDelete === n.id
           ? `<span>确定删除？</span><button class="danger" data-act="del-yes">删除</button><button data-act="del-no">取消</button>`
-          : `${n.category === "inspiration" ? `<button data-act="promote" title="放进置顶的“下一个就办”">升为就办</button>` : ""}<button data-act="edit">编辑</button><button class="danger" data-act="del">删除</button>`}
+          : `${n.category === "inspiration" ? `<button data-act="promote" title="放进置顶的“下一个就办”">升为就办</button>` : ""}${!hasSum && n.content.length > 100 ? `<button data-act="sum-edit" title="手动写一句摘要">摘要</button>` : ""}<button data-act="edit">编辑</button><button class="danger" data-act="del">删除</button>`}
       </div>
     </div>`;
 }
@@ -261,80 +353,151 @@ function cardError(card, e) {
   el.textContent = errText(e);
 }
 
+/** 只替换列表里的这一张卡片，保持其余卡片与滚动位置不变。 */
+function replaceCard(note) {
+  const prev = state.notes.get(note.id);
+  if (note.relevance == null && prev?.relevance != null) {
+    note.relevance = prev.relevance;
+  }
+  state.notes.set(note.id, note);
+  const cur = document.querySelector(`#list .card[data-id="${CSS.escape(note.id)}"]`);
+  if (!cur) return;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = renderCard(note).trim();
+  const next = tpl.content.firstElementChild;
+  cur.replaceWith(next);
+  bindCard(next);
+}
+
+function bindCard(card) {
+  const id = card.dataset.id;
+  const sumInput = card.querySelector('[data-f="summary"]');
+  if (sumInput) {
+    sumInput.focus();
+    sumInput.setSelectionRange(sumInput.value.length, sumInput.value.length);
+    sumInput.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") { e.preventDefault(); card.querySelector('[data-act="sum-save"]')?.click(); }
+      if (e.key === "Escape") { e.preventDefault(); card.querySelector('[data-act="sum-cancel"]')?.click(); }
+    });
+  }
+  const why = card.querySelector('[data-f="why"]');
+  if (why) {
+    why.focus();
+    why.setSelectionRange(why.value.length, why.value.length);
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      let updated = state.notes.get(id);
+      if (save) {
+        try { updated = await invoke("set_note_text", { id, note: why.value }); }
+        catch (e) { done = false; return cardError(card, e); }
+      }
+      if (state.editingWhy === id) state.editingWhy = null;
+      if (updated) replaceCard(updated); else loadNotes();
+    };
+    why.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    why.addEventListener("blur", () => finish(true));
+  }
+  card.querySelectorAll("[data-act]").forEach((el) =>
+    el.addEventListener("click", async () => {
+      const act = el.dataset.act;
+      const n = state.notes.get(id);
+      if (act === "why") {
+        const prevWhy = state.editingWhy;
+        state.editingWhy = id;
+        state.editing = null;
+        state.editingSummary = null;
+        if (prevWhy && prevWhy !== id && state.notes.has(prevWhy)) replaceCard(state.notes.get(prevWhy));
+        if (n) return replaceCard(n);
+        return loadNotes();
+      }
+      if (act === "sum-edit") {
+        const prevSum = state.editingSummary;
+        state.editingSummary = id;
+        state.editing = null;
+        state.editingWhy = null;
+        if (prevSum && prevSum !== id && state.notes.has(prevSum)) replaceCard(state.notes.get(prevSum));
+        if (n) return replaceCard(n);
+        return loadNotes();
+      }
+      if (act === "sum-cancel") {
+        state.editingSummary = null;
+        if (n) return replaceCard(n);
+        return loadNotes();
+      }
+      if (act === "sum-save") {
+        const v = card.querySelector('[data-f="summary"]')?.value ?? "";
+        try {
+          const updated = await invoke("set_note_summary", { id, summary: v });
+          state.editingSummary = null;
+          replaceCard(updated);
+        } catch (e) { cardError(card, e); }
+        return;
+      }
+      if (act === "sum-clear") {
+        try {
+          const updated = await invoke("set_note_summary", { id, summary: "" });
+          state.editingSummary = null;
+          replaceCard(updated);
+        } catch (e) { cardError(card, e); }
+        return;
+      }
+      if (act === "star") {
+        // 就地切换，不重排列表，避免滚动位置跳动
+        const on = !el.classList.contains("on");
+        try {
+          const updated = await invoke("set_starred", { id, starred: on });
+          if (n) n.starred = updated.starred;
+          el.classList.toggle("on", on);
+          el.textContent = on ? "★" : "☆";
+          el.title = on ? "取消星标" : "标为重要";
+        } catch (e) { cardError(card, e); }
+        return;
+      }
+      if (act === "promote") {
+        try { await invoke("promote_to_action", { id }); } catch (e) { cardError(card, e); }
+        return;
+      }
+      if (act === "toggle") {
+        state.expanded.has(id) ? state.expanded.delete(id) : state.expanded.add(id);
+        if (n) return replaceCard(n);
+        return loadNotes();
+      }
+      if (act === "edit") { state.editing = id; state.editingSummary = null; state.confirmDelete = null; if (n) return replaceCard(n); return loadNotes(); }
+      if (act === "cancel") { state.editing = null; if (n) return replaceCard(n); return loadNotes(); }
+      if (act === "del") { state.confirmDelete = id; if (n) return replaceCard(n); return loadNotes(); }
+      if (act === "del-no") { state.confirmDelete = null; if (n) return replaceCard(n); return loadNotes(); }
+      if (act === "del-yes") {
+        await invoke("delete_note", { id });
+        state.confirmDelete = null;
+        return; // notes-changed 事件会刷新
+      }
+      if (act === "save") {
+        const f = (k) => card.querySelector(`[data-f="${k}"]`);
+        try {
+          await invoke("update_note", {
+            id,
+            category: f("category").value,
+            content: f("content").value,
+            note: f("note").value,
+          });
+          state.editing = null;
+        } catch (e) {
+          f("err").textContent = errText(e);
+        }
+      }
+    })
+  );
+}
+
 function bindCards() {
-  document.querySelectorAll("#list .card").forEach((card) => {
-    const id = card.dataset.id;
-    const why = card.querySelector('[data-f="why"]');
-    if (why) {
-      why.focus();
-      why.setSelectionRange(why.value.length, why.value.length);
-      let done = false;
-      const finish = async (save) => {
-        if (done) return;
-        done = true;
-        if (save) {
-          try { await invoke("set_note_text", { id, note: why.value }); }
-          catch (e) { done = false; return cardError(card, e); }
-        }
-        if (state.editingWhy === id) state.editingWhy = null; // 期间可能已点开了另一张卡
-        loadNotes();
-      };
-      why.addEventListener("keydown", (e) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === "Enter") { e.preventDefault(); finish(true); }
-        if (e.key === "Escape") { e.preventDefault(); finish(false); }
-      });
-      why.addEventListener("blur", () => finish(true));
-    }
-    card.querySelectorAll("[data-act]").forEach((el) =>
-      el.addEventListener("click", async () => {
-        const act = el.dataset.act;
-        if (act === "why") { state.editingWhy = id; state.editing = null; return loadNotes(); }
-        if (act === "star") {
-          // 就地切换，不重排列表，避免滚动位置跳动
-          const on = !el.classList.contains("on");
-          try {
-            await invoke("set_starred", { id, starred: on });
-            el.classList.toggle("on", on);
-            el.textContent = on ? "★" : "☆";
-            el.title = on ? "取消星标" : "标为重要";
-          } catch (e) { cardError(card, e); }
-          return;
-        }
-        if (act === "promote") {
-          try { await invoke("promote_to_action", { id }); } catch (e) { cardError(card, e); }
-          return;
-        }
-        if (act === "toggle") {
-          state.expanded.has(id) ? state.expanded.delete(id) : state.expanded.add(id);
-          return loadNotes();
-        }
-        if (act === "edit") { state.editing = id; state.confirmDelete = null; return loadNotes(); }
-        if (act === "cancel") { state.editing = null; return loadNotes(); }
-        if (act === "del") { state.confirmDelete = id; return loadNotes(); }
-        if (act === "del-no") { state.confirmDelete = null; return loadNotes(); }
-        if (act === "del-yes") {
-          await invoke("delete_note", { id });
-          state.confirmDelete = null;
-          return; // notes-changed 事件会刷新
-        }
-        if (act === "save") {
-          const f = (k) => card.querySelector(`[data-f="${k}"]`);
-          try {
-            await invoke("update_note", {
-              id,
-              category: f("category").value,
-              content: f("content").value,
-              note: f("note").value,
-            });
-            state.editing = null;
-          } catch (e) {
-            f("err").textContent = errText(e);
-          }
-        }
-      })
-    );
-  });
+  document.querySelectorAll("#list .card").forEach(bindCard);
 }
 
 // ---------- 设置 ----------
@@ -374,8 +537,19 @@ async function renderSettings() {
     main.innerHTML = `<div class="empty">读取设置失败：${esc(e)}</div>`;
     return;
   }
+  state.focus = s.focus || "";
   main.innerHTML = `
     <div class="settings">
+      <section>
+        <h2>当前主攻方向</h2>
+        <p class="muted">写下你近期正在推进的任务、项目或学习方向。填写后，笔记列表可选“与主攻方向相关”实时排序，修改后立即生效。</p>
+        <textarea id="focus-input" rows="2" style="width:100%" placeholder="例如：用 Rust 和 Tauri 开发桌面效率工具，关注本地数据库与轻量界面">${esc(s.focus || "")}</textarea>
+        <div class="edit-row">
+          <button class="primary" id="focus-save">保存</button>
+          <button id="focus-clear" ${s.focus ? "" : "hidden"}>清空</button>
+          <span class="msg" id="focus-msg" style="flex:1"></span>
+        </div>
+      </section>
       <section>
         <h2>外观</h2>
         <div class="theme-pick" id="theme-pick">
@@ -408,6 +582,29 @@ async function renderSettings() {
       <div id="phase3-extra"></div>
       <div id="settings-extra"></div>
     </div>`;
+
+  const focusInput = document.getElementById("focus-input");
+  const focusClear = document.getElementById("focus-clear");
+  const focusMsg = document.getElementById("focus-msg");
+  const saveFocus = async (val) => {
+    try {
+      const saved = await invoke("set_focus", { focus: val });
+      state.focus = saved;
+      focusInput.value = saved;
+      focusClear.hidden = !saved;
+      focusMsg.className = "msg ok";
+      focusMsg.textContent = saved ? "已保存，按主攻方向排序会立即按新内容计算。" : "已清空主攻方向。";
+    } catch (err) {
+      focusMsg.className = "msg err";
+      focusMsg.textContent = "保存失败：" + err;
+    }
+  };
+  document.getElementById("focus-save").addEventListener("click", () => saveFocus(focusInput.value));
+  focusClear.addEventListener("click", () => saveFocus(""));
+  focusInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); saveFocus(focusInput.value); }
+  });
+
   const pick = document.getElementById("theme-pick");
   const markTheme = () => pick.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.themeId === window.synapseTheme.get()));
   pick.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { window.synapseTheme.set(b.dataset.themeId); markTheme(); }));
@@ -482,6 +679,41 @@ listen("notes-changed", () => {
   refreshCounts();
   // 回顾、待办页自己负责刷新，避免打断正在填写的内容
   if (NOTE_VIEWS.includes(state.view)) loadNotes();
+});
+listen("note-enriched", (ev) => {
+  const { id, ai_summary } = ev.payload || {};
+  if (!id) return;
+  const n = state.notes.get(id);
+  if (!n) return;
+  n.ai_summary = ai_summary || null;
+  // 正在编辑该卡片时不打断输入；否则只就地替换这一张卡片，滚动位置不变
+  if (state.editing === id || state.editingWhy === id || state.editingSummary === id) return;
+  replaceCard(n);
+});
+listen("focus-changed", (ev) => {
+  state.focus = ev.payload || "";
+  updateSortControl();
+  if (NOTE_VIEWS.includes(state.view) && state.sort === "focus") loadNotes();
+});
+listen("embeddings-progress", (ev) => {
+  const { running, done, total, error } = ev.payload || {};
+  const el = document.getElementById("rel-status");
+  if (el && NOTE_VIEWS.includes(state.view) && effectiveSort() === "focus") {
+    if (running) {
+      el.hidden = false;
+      el.className = "rv-note";
+      el.textContent = `正在为历史笔记计算语义向量（${done}/${total}），先按已有数据展示，完成后自动更新…`;
+    } else if (error) {
+      el.hidden = false;
+      el.className = "rv-note msg err";
+      el.textContent = `部分笔记向量计算中断（已保存 ${done}/${total} 条进度，下次会从断点继续）：${error}`;
+    } else {
+      el.hidden = true;
+    }
+  }
+  if (!running && !error && total > 0 && done >= total && NOTE_VIEWS.includes(state.view) && effectiveSort() === "focus") {
+    loadNotes();
+  }
 });
 listen("navigate", (ev) => {
   const p = ev.payload;

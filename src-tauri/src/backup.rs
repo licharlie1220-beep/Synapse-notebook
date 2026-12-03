@@ -261,6 +261,8 @@ mod tests {
             done_at: None,
             reviewed_at: None,
             starred: false,
+            ai_summary: None,
+            relevance: None,
         }
     }
 
