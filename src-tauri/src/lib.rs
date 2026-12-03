@@ -251,6 +251,9 @@ async fn list_notes(
     starred_first: Option<bool>,
     sort: Option<String>,
 ) -> CmdResult<Vec<db::Note>> {
+    if app.try_state::<AppState>().is_none() {
+        return Err("程序还在启动，请稍候".into());
+    }
     if sort.as_deref() == Some("focus") {
         return tauri::async_runtime::spawn_blocking(move || {
             skills::list_by_focus(&app, category.as_deref(), query.as_deref())
@@ -764,6 +767,21 @@ fn show_fatal(msg: &str) {
     eprintln!("{msg}");
 }
 
+#[cfg(test)]
+mod startup_tests {
+    /// 防回归：所有窗口都必须由 setup 在注册 AppState 之后创建。
+    #[test]
+    fn windows_are_created_in_setup() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json 不是合法 JSON");
+        let windows = conf["app"]["windows"].as_array().expect("没有窗口配置");
+        assert!(!windows.is_empty());
+        for w in windows {
+            assert_eq!(w["create"], serde_json::Value::Bool(false), "窗口 {} 必须设置 \"create\": false", w["label"]);
+        }
+    }
+}
+
 pub fn run() {
     append_crash_log("进程启动");
     // 任何线程 panic 都会让整个程序退出（panic = "abort"），先把原因写下来
@@ -829,6 +847,14 @@ pub fn run() {
                 backfill_state: Mutex::new(BackfillStatus::default()),
                 embedding_running: AtomicBool::new(false),
             });
+
+            // 窗口在 tauri.conf.json 里设为 "create": false，到这里（AppState 已注册）才创建。
+            // 否则网页可能在 setup 完成前就调用命令，命令里的 app.state() 会直接 panic，
+            // 发行版 panic = "abort"，表现为双击后程序闪退（0.6.0 的问题）。
+            for cfg in app.config().app.windows.clone() {
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+            }
+            append_crash_log("setup: 窗口已创建");
 
             build_tray(&handle)?;
 
