@@ -44,7 +44,7 @@ Select text anywhere ──▶ Ctrl+Alt+Q to save ──▶ Calm Weekly Review �
 | 🟣 **Idea** | `1` | Passing thoughts, tools to try, hypotheses to explore | During Weekly Review: plan for next week, promote to Next Action, keep, or discard |
 | 🟢 **Skill** | `2` | Prompts, workflows, CLI commands, reusable recipes | Tagged by task/topic in Weekly Review and recalled via **Find Skills** |
 | 🔵 **Knowledge** | `3` | Concepts, principles, long-term references | Grouped by category and exported as clean Markdown files in Cloud Backup |
-| 🟠 **Next Action** | `4` | Urgent tasks you need to start soon | Pinned at the top of the main window (max 5 open), check to complete, no nagging alerts |
+| 🟠 **Next Action** | `4` | Urgent tasks you need to start soon | Pinned at the top of the All view (max 5 open), check to complete, no nagging alerts |
 
 ---
 

@@ -147,8 +147,9 @@ async function renderNotesShell() {
 async function loadPinned() {
   const box = document.getElementById("pinq");
   if (!box) return;
-  // “下一个就办”页面自己显示完整列表；搜索时不显示置顶区，免得挡住结果
-  if (state.view === "action" || state.query) { box.innerHTML = ""; return; }
+  // 置顶区只在“全部”里显示：灵感 / 技能 / 知识各自的视图保持干净，
+  // “下一个就办”页面自己显示完整列表；搜索时也不显示，免得挡住结果
+  if (state.view !== "all" || state.query) { box.innerHTML = ""; return; }
   let q;
   try {
     q = await invoke("list_actions", { doneLimit: 0 });
