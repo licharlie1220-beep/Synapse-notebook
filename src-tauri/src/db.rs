@@ -251,7 +251,12 @@ pub fn open_action_count(conn: &Connection, exclude: Option<&str>) -> Result<i64
 
 fn ensure_action_room(conn: &Connection, exclude: Option<&str>) -> Result<(), String> {
     if open_action_count(conn, exclude)? >= ACTION_LIMIT {
-        return Err(format!("{ACTION_FULL}：“下一个就办”已有 {ACTION_LIMIT} 项未完成，先完成或降级一项。"));
+        let lang = crate::i18n::current(conn);
+        return Err(if lang.is_en() {
+            format!("{ACTION_FULL}: Next Action already has {ACTION_LIMIT} open items. Complete or demote one first.")
+        } else {
+            format!("{ACTION_FULL}：“下一个就办”已有 {ACTION_LIMIT} 项未完成，先完成或降级一项。")
+        });
     }
     Ok(())
 }
@@ -903,6 +908,9 @@ pub fn export_all(conn: &Connection) -> Result<serde_json::Value, String> {
     if let Some(v) = get_setting(conn, K_AUTO_SUMMARIZE) {
         settings.insert(K_AUTO_SUMMARIZE.into(), v.into());
     }
+    if let Some(v) = get_setting(conn, crate::i18n::K_LANGUAGE) {
+        settings.insert(crate::i18n::K_LANGUAGE.into(), v.into());
+    }
     Ok(serde_json::json!({
         "format": "synapse-notebook-backup",
         "version": 1,
@@ -1036,6 +1044,19 @@ pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)",
                 params![K_AUTO_SUMMARIZE, remote_auto],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(remote_lang) = backup["settings"][crate::i18n::K_LANGUAGE].as_str() {
+        let local_lang: Option<String> = tx
+            .query_row("SELECT value FROM settings WHERE key = ?1", [crate::i18n::K_LANGUAGE], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if local_lang.is_none() {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params![crate::i18n::K_LANGUAGE, crate::i18n::normalize_pref(remote_lang)],
             )
             .map_err(|e| e.to_string())?;
         }

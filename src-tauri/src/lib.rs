@@ -1,5 +1,6 @@
 mod ai;
 mod db;
+mod i18n;
 mod review;
 mod schedule;
 mod search;
@@ -7,6 +8,7 @@ mod skills;
 mod backup;
 mod selection;
 
+use i18n::Lang;
 use selection::Capture;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,16 +56,27 @@ pub(crate) struct AppState {
 
 pub(crate) type CmdResult<T> = Result<T, String>;
 
+fn current_lang(app: &AppHandle) -> Lang {
+    let st = app.state::<AppState>();
+    let conn = st.db.lock().unwrap();
+    i18n::current(&conn)
+}
+
 // ---------- 快捷键 ----------
 
 fn parse_hotkey(s: &str) -> CmdResult<Shortcut> {
-    s.parse::<Shortcut>().map_err(|e| format!("快捷键格式无效（{s}）：{e}"))
+    s.parse::<Shortcut>().map_err(|e| format!("Invalid hotkey ({s}): {e}"))
 }
 
 fn register_hotkey(app: &AppHandle, s: &str) -> CmdResult<()> {
     let sc = parse_hotkey(s)?;
+    let lang = current_lang(app);
     app.global_shortcut().register(sc).map_err(|e| {
-        format!("“{s}” 注册失败，很可能已被其他程序占用，请换一个组合。（{e}）")
+        if lang.is_en() {
+            format!("Failed to register \"{s}\". It may already be in use by another app. ({e})")
+        } else {
+            format!("“{s}” 注册失败，很可能已被其他程序占用，请换一个组合。（{e}）")
+        }
     })
 }
 
@@ -184,18 +197,18 @@ fn spawn_summarize(app: AppHandle, id: String, content: String) {
         return;
     }
     std::thread::spawn(move || {
-        let cfg = {
+        let (cfg, lang) = {
             let state = app.state::<AppState>();
             let conn = state.db.lock().unwrap();
             if !db::get_auto_summarize(&conn) || !db::can_auto_summarize(&conn, &id, &content) {
                 return;
             }
-            review::ai_config(&conn)
+            (review::ai_config(&conn), i18n::current(&conn))
         };
         let Some(cfg) = cfg.filter(|c| !c.model.trim().is_empty()) else {
             return;
         };
-        match ai::summarize(&cfg, &content) {
+        match ai::summarize(&cfg, &content, lang) {
             Ok(summary) if !summary.is_empty() => {
                 let wrote = {
                     let state = app.state::<AppState>();
@@ -369,9 +382,11 @@ fn start_summary_backfill(app: AppHandle, state: State<AppState>) -> CmdResult<B
     }
     let pending = {
         let conn = state.db.lock().unwrap();
-        let cfg = review::ai_config(&conn).ok_or("请先配置并保存 AI 服务密钥。")?;
+        let lang = i18n::current(&conn);
+        let cfg = review::ai_config(&conn)
+            .ok_or_else(|| lang.pick("请先配置并保存 AI 服务密钥。", "Please configure and save an AI provider key first."))?;
         if cfg.model.trim().is_empty() {
-            return Err("请先在设置中填写模型名。".into());
+            return Err(lang.pick("请先在设置中填写模型名。", "Please enter a model name in Settings first.").into());
         }
         db::notes_missing_summary(&conn)?
     };
@@ -406,15 +421,16 @@ fn start_summary_backfill(app: AppHandle, state: State<AppState>) -> CmdResult<B
             }
 
             // 锁内只取当前配置并过滤仍需要生成摘要的记录，立刻释放锁
-            let (cfg, active): (Option<ai::Config>, Vec<(String, String)>) = {
+            let (cfg, active, lang): (Option<ai::Config>, Vec<(String, String)>, Lang) = {
                 let conn = st.db.lock().unwrap();
                 let cfg = review::ai_config(&conn);
+                let lang = i18n::current(&conn);
                 let active = chunk
                     .iter()
                     .filter(|(id, content)| db::can_auto_summarize(&conn, id, content))
                     .cloned()
                     .collect();
-                (cfg, active)
+                (cfg, active, lang)
             };
             let Some(cfg) = cfg.filter(|c| !c.model.trim().is_empty()) else {
                 let snap = BackfillStatus {
@@ -423,7 +439,7 @@ fn start_summary_backfill(app: AppHandle, state: State<AppState>) -> CmdResult<B
                     total,
                     enriched,
                     stopped: true,
-                    error: Some("AI 服务配置已清除，补生成已停止。".into()),
+                    error: Some(lang.pick("AI 服务配置已清除，补生成已停止。", "AI provider configuration was cleared; backfill stopped.").into()),
                 };
                 *st.backfill_state.lock().unwrap() = snap.clone();
                 emit_backfill_progress(&app2, &snap);
@@ -432,7 +448,7 @@ fn start_summary_backfill(app: AppHandle, state: State<AppState>) -> CmdResult<B
 
             if !active.is_empty() {
                 let refs: Vec<&str> = active.iter().map(|(_, c)| c.as_str()).collect();
-                let summaries = match ai::summarize_batch(&cfg, &refs) {
+                let summaries = match ai::summarize_batch(&cfg, &refs, lang) {
                     Ok(list) => Some(list),
                     Err(e) if active.len() > 1 => {
                         log::warn!("批量生成摘要失败，尝试逐条降级：{e}");
@@ -442,7 +458,7 @@ fn start_summary_backfill(app: AppHandle, state: State<AppState>) -> CmdResult<B
                             if st.backfill_cancel.load(Ordering::SeqCst) {
                                 break;
                             }
-                            match ai::summarize(&cfg, c) {
+                            match ai::summarize(&cfg, c, lang) {
                                 Ok(s) => {
                                     any_ok = true;
                                     single_out.push(s);
@@ -587,11 +603,15 @@ struct Settings {
     autostart: bool,
     data_dir: String,
     focus: String,
+    language: String,
 }
 
 #[tauri::command]
 fn get_settings(app: AppHandle, state: State<AppState>) -> Settings {
-    let focus = db::get_focus(&state.db.lock().unwrap());
+    let (focus, language) = {
+        let conn = state.db.lock().unwrap();
+        (db::get_focus(&conn), i18n::pref(&conn))
+    };
     Settings {
         hotkey: state.hotkey.lock().unwrap().clone(),
         search_hotkey: state.search_hotkey.lock().unwrap().clone(),
@@ -599,20 +619,43 @@ fn get_settings(app: AppHandle, state: State<AppState>) -> Settings {
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         data_dir: app.path().app_data_dir().map(|p| p.display().to_string()).unwrap_or_default(),
         focus,
+        language,
     }
+}
+
+#[tauri::command]
+fn get_language(state: State<AppState>) -> String {
+    i18n::pref(&state.db.lock().unwrap())
+}
+
+#[tauri::command]
+fn set_language(app: AppHandle, state: State<AppState>, language: String) -> CmdResult<String> {
+    let pref = i18n::normalize_pref(&language);
+    db::set_setting(&state.db.lock().unwrap(), i18n::K_LANGUAGE, pref)?;
+    let lang = i18n::resolve(Some(pref));
+    apply_native_locale(&app, lang);
+    let _ = app.emit("language-changed", pref);
+    Ok(pref.to_string())
 }
 
 /// 换快捷键：先注册新的，成功后再注销旧的并保存；失败则保持旧的不变。
 /// kind = "capture"（划词保存）或 "search"（检索技能）。
 #[tauri::command]
 fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String, kind: Option<String>) -> CmdResult<String> {
+    let lang = i18n::current(&state.db.lock().unwrap());
     let is_search = kind.as_deref() == Some("search");
     let new_sc = parse_hotkey(&hotkey)?;
     if new_sc.mods.is_empty() {
-        return Err("至少要包含 Ctrl、Alt 或 Shift 中的一个，否则会影响正常打字。".into());
+        return Err(lang.pick(
+            "至少要包含 Ctrl、Alt 或 Shift 中的一个，否则会影响正常打字。",
+            "Must include at least one modifier key (Ctrl, Alt, or Shift) so it doesn't interfere with typing.",
+        ).into());
     }
     if new_sc.mods.contains(tauri_plugin_global_shortcut::Modifiers::SUPER) {
-        return Err("不支持 Win 键：松开 Win 键会弹出开始菜单，干扰取词。".into());
+        return Err(lang.pick(
+            "不支持 Win 键：松开 Win 键会弹出开始菜单，干扰取词。",
+            "Win key is not supported because releasing it opens the Start menu and disrupts text capture.",
+        ).into());
     }
     let (slot, other, key) = if is_search {
         (&state.search_hotkey, &state.hotkey, SEARCH_HOTKEY_KEY)
@@ -621,7 +664,7 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, hotkey: String, kind: Opti
     };
     let other_s = other.lock().unwrap().clone();
     if parse_hotkey(&other_s).ok() == Some(new_sc) {
-        return Err("和另一个快捷键重复了，请换一个。".into());
+        return Err(lang.pick("和另一个快捷键重复了，请换一个。", "This shortcut is already used by the other action. Please choose another.").into());
     }
     let old = slot.lock().unwrap().clone();
     let old_registered = parse_hotkey(&old)
@@ -694,18 +737,37 @@ fn quit_app(app: &AppHandle) {
     app.exit(0);
 }
 
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开笔记本", true, None::<&str>)?;
-    let review = MenuItem::with_id(app, "review", "每周回顾", true, None::<&str>)?;
-    let todos = MenuItem::with_id(app, "todos", "下周待办", true, None::<&str>)?;
-    let skills = MenuItem::with_id(app, "skills", "找技能", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+fn build_tray_menu(app: &AppHandle, lang: Lang) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", lang.pick("打开笔记本", "Open Notebook"), true, None::<&str>)?;
+    let review = MenuItem::with_id(app, "review", lang.pick("每周回顾", "Weekly Review"), true, None::<&str>)?;
+    let todos = MenuItem::with_id(app, "todos", lang.pick("下周待办", "Next Week's Todos"), true, None::<&str>)?;
+    let skills = MenuItem::with_id(app, "skills", lang.pick("找技能", "Find Skills"), true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", lang.pick("设置", "Settings"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", lang.pick("退出", "Quit"), true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &skills, &review, &todos, &settings, &sep, &quit])?;
+    Menu::with_items(app, &[&open, &skills, &review, &todos, &settings, &sep, &quit])
+}
+
+fn apply_native_locale(app: &AppHandle, lang: Lang) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_title(lang.pick("Synapse 笔记", "Synapse Notebook"));
+    }
+    if let Some(w) = app.get_webview_window("capture") {
+        let _ = w.set_title(lang.pick("保存划词", "Quick Capture"));
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Ok(menu) = build_tray_menu(app, lang) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let _ = tray.set_tooltip(Some(lang.pick("Synapse 笔记", "Synapse Notebook")));
+    }
+}
+
+fn build_tray(app: &AppHandle, lang: Lang) -> tauri::Result<()> {
+    let menu = build_tray_menu(app, lang)?;
 
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("Synapse 笔记")
+        .tooltip(lang.pick("Synapse 笔记", "Synapse Notebook"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
@@ -755,10 +817,13 @@ fn show_fatal(msg: &str) {
     {
         use windows::core::HSTRING;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let text = HSTRING::from(format!(
-            "{msg}\n\n详细记录在 %APPDATA%\\com.synapse.notebook\\crash.log，可以发给开发者。"
-        ));
-        let title = HSTRING::from("Synapse 笔记无法启动");
+        let lang = i18n::detect_system_lang();
+        let text = HSTRING::from(if lang.is_en() {
+            format!("{msg}\n\nDetails were written to %APPDATA%\\com.synapse.notebook\\crash.log.")
+        } else {
+            format!("{msg}\n\n详细记录在 %APPDATA%\\com.synapse.notebook\\crash.log，可以发给开发者。")
+        });
+        let title = HSTRING::from(lang.pick("Synapse 笔记无法启动", "Synapse Notebook failed to start"));
         unsafe {
             MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
         }
@@ -835,6 +900,7 @@ pub fn run() {
             let search_hotkey =
                 db::get_setting(&conn, SEARCH_HOTKEY_KEY).unwrap_or_else(|| DEFAULT_SEARCH_HOTKEY.to_string());
 
+            let initial_lang = i18n::current(&conn);
             app.manage(AppState {
                 db: Mutex::new(conn),
                 hotkey: Mutex::new(hotkey.clone()),
@@ -856,7 +922,8 @@ pub fn run() {
             }
             append_crash_log("setup: 窗口已创建");
 
-            build_tray(&handle)?;
+            build_tray(&handle, initial_lang)?;
+            apply_native_locale(&handle, initial_lang);
 
             let hotkey_failed = match register_hotkey(&handle, &hotkey) {
                 Ok(()) => false,
@@ -869,7 +936,8 @@ pub fn run() {
             if let Err(e) = register_hotkey(&handle, &search_hotkey) {
                 let st = app.state::<AppState>();
                 let mut err = st.hotkey_error.lock().unwrap();
-                *err = Some(match err.take() { Some(prev) => format!("{prev}\n检索快捷键：{e}"), None => format!("检索快捷键：{e}") });
+                let prefix = initial_lang.pick("检索快捷键：", "Search shortcut: ");
+                *err = Some(match err.take() { Some(prev) => format!("{prev}\n{prefix}{e}"), None => format!("{prefix}{e}") });
             }
 
             // 开机自启时安静地待在托盘；手动启动或快捷键冲突时打开主窗口
@@ -904,6 +972,8 @@ pub fn run() {
             get_pending_capture,
             hide_capture,
             get_settings,
+            get_language,
+            set_language,
             set_hotkey,
             pause_hotkey,
             set_autostart,

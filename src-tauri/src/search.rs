@@ -53,6 +53,10 @@ pub struct Scored {
 
 /// 关键词分，0 表示不相关。
 pub fn keyword_score(query: &str, content: &str, note: &str, tags: &[String]) -> Scored {
+    keyword_score_lang(query, content, note, tags, crate::i18n::Lang::Zh)
+}
+
+pub fn keyword_score_lang(query: &str, content: &str, note: &str, tags: &[String], lang: crate::i18n::Lang) -> Scored {
     let q = tokens(query);
     if q.is_empty() {
         return Scored { score: 0.0, reasons: vec![] };
@@ -67,10 +71,10 @@ pub fn keyword_score(query: &str, content: &str, note: &str, tags: &[String]) ->
         let overlap = tag_tokens.intersection(&q).count();
         if q_lower.contains(&tl) {
             score += 3.0;
-            reasons.push(format!("标签“{t}”"));
+            reasons.push(if lang.is_en() { format!("Tag \"{t}\"") } else { format!("标签“{t}”") });
         } else if !tag_tokens.is_empty() && overlap * 2 >= tag_tokens.len() {
             score += 1.5;
-            reasons.push(format!("标签“{t}”"));
+            reasons.push(if lang.is_en() { format!("Tag \"{t}\"") } else { format!("标签“{t}”") });
         }
     }
 
@@ -82,7 +86,11 @@ pub fn keyword_score(query: &str, content: &str, note: &str, tags: &[String]) ->
         let mut words: Vec<&str> = hits.iter().map(|s| s.as_str()).collect();
         words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
         words.truncate(4);
-        reasons.push(format!("内容含“{}”", words.join("、")));
+        reasons.push(if lang.is_en() {
+            format!("Matches \"{}\"", words.join(", "))
+        } else {
+            format!("内容含“{}”", words.join("、"))
+        });
     }
     Scored { score, reasons }
 }
@@ -130,6 +138,14 @@ mod tests {
         assert!(a.score > b.score, "{} vs {}", a.score, b.score);
         assert!(a.reasons[0].contains("写周报"));
         assert_eq!(keyword_score("前端开发", "SQLite WAL", "", &[]).score, 0.0);
+    }
+
+    #[test]
+    fn english_keyword_reasons() {
+        let tags = vec!["rust".to_string()];
+        let hit = keyword_score_lang("build a rust tray app", "tauri desktop guide", "", &tags, crate::i18n::Lang::En);
+        assert!(hit.score > 0.0);
+        assert_eq!(hit.reasons[0], "Tag \"rust\"");
     }
 
     #[test]

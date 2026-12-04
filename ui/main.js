@@ -1,7 +1,7 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const LABELS = { inspiration: "灵感", skill: "技能", knowledge: "知识", action: "下一个就办" };
+const CAT_ORDER = ["inspiration", "skill", "knowledge", "action"];
 const STAR_KEY = "synapse-star-first";
 const SORT_KEY = "synapse-sort";
 const main = document.getElementById("main");
@@ -18,6 +18,10 @@ const state = {
   notes: new Map(),
 };
 let loadSeq = 0;
+
+function catLabel(c) {
+  return CAT_ORDER.includes(c) ? window.synapseI18n.catLabel(c) : c;
+}
 
 function loadSort() {
   try {
@@ -38,7 +42,7 @@ function effectiveSort() {
 
 /** 去掉后端用来识别“已满”的前缀，只留给人看的话。 */
 function errText(e) {
-  return String(e).replace(/^ACTION_FULL：/, "");
+  return String(e).replace(/^ACTION_FULL[：:]\s*/, "");
 }
 
 function esc(s) {
@@ -97,7 +101,7 @@ function updateSortControl() {
   const opt = sel.querySelector('option[value="focus"]');
   if (opt) {
     opt.disabled = !hasFocus();
-    opt.textContent = hasFocus() ? "与主攻方向相关" : "与主攻方向相关（未填）";
+    opt.textContent = hasFocus() ? t("notes.sort_focus") : t("notes.sort_focus_unset");
   }
   sel.value = effectiveSort();
 }
@@ -110,11 +114,11 @@ async function renderNotesShell() {
   const curSort = effectiveSort();
   main.innerHTML = `
     <div class="toolbar">
-      <input id="search" type="search" placeholder="搜索内容、摘要、原因或来源…" value="${esc(state.query)}" />
-      <select id="sort-mode" class="sort-select" title="列表排序方式">
-        <option value="time" ${curSort === "time" ? "selected" : ""}>按时间</option>
-        <option value="star" ${curSort === "star" ? "selected" : ""}>★ 星标优先</option>
-        <option value="focus" ${!hasFocus() ? "disabled" : ""} ${curSort === "focus" ? "selected" : ""}>${hasFocus() ? "与主攻方向相关" : "与主攻方向相关（未填）"}</option>
+      <input id="search" type="search" placeholder="${esc(t("notes.search_placeholder"))}" value="${esc(state.query)}" />
+      <select id="sort-mode" class="sort-select" title="${esc(t("notes.sort_title"))}">
+        <option value="time" ${curSort === "time" ? "selected" : ""}>${esc(t("notes.sort_time"))}</option>
+        <option value="star" ${curSort === "star" ? "selected" : ""}>${esc(t("notes.sort_star"))}</option>
+        <option value="focus" ${!hasFocus() ? "disabled" : ""} ${curSort === "focus" ? "selected" : ""}>${esc(hasFocus() ? t("notes.sort_focus") : t("notes.sort_focus_unset"))}</option>
       </select>
     </div>
     <div id="rel-status" class="rv-note" hidden></div>
@@ -130,10 +134,10 @@ async function renderNotesShell() {
     loadNotes();
   });
   const input = document.getElementById("search");
-  let t;
+  let timer;
   input.addEventListener("input", () => {
-    clearTimeout(t);
-    t = setTimeout(() => { state.query = input.value; loadNotes(); }, 200);
+    clearTimeout(timer);
+    timer = setTimeout(() => { state.query = input.value; loadNotes(); }, 200);
   });
   loadNotes();
 }
@@ -156,7 +160,7 @@ async function loadPinned() {
   if (!open.length) { box.innerHTML = ""; return; }
   box.innerHTML = `
     <div class="pinq">
-      <div class="pinq-head"><span>🎯 下一个就办</span><span class="muted">${open.length}/${q.limit} · 勾选即完成</span></div>
+      <div class="pinq-head"><span>${esc(t("notes.pin_head"))}</span><span class="muted">${esc(t("notes.pin_hint", { open: open.length, limit: q.limit }))}</span></div>
       ${open.map(pinRow).join("")}
       <div class="msg err" data-f="pin-err"></div>
     </div>`;
@@ -166,13 +170,13 @@ async function loadPinned() {
 function pinRow(n) {
   return `
     <div class="pin-row ${n.status === "done" ? "done" : ""}" data-id="${n.id}">
-      <input type="checkbox" ${n.status === "done" ? "checked" : ""} title="${n.status === "done" ? "取消完成" : "完成"}" />
+      <input type="checkbox" ${n.status === "done" ? "checked" : ""} title="${esc(n.status === "done" ? t("notes.uncheck_done") : t("notes.mark_done"))}" />
       <div class="body">
         <div class="txt" title="${esc(n.content)}">${esc(n.content)}</div>
-        ${n.note ? `<div class="why">为什么：${esc(n.note)}</div>` : ""}
-        ${n.status === "done" && n.done_at ? `<div class="why">完成于 ${fmtTime(n.done_at)}</div>` : ""}
+        ${n.note ? `<div class="why">${esc(t("notes.why_prefix", { note: n.note }))}</div>` : ""}
+        ${n.status === "done" && n.done_at ? `<div class="why">${esc(t("notes.done_at", { time: fmtTime(n.done_at) }))}</div>` : ""}
       </div>
-      ${n.status === "done" ? "" : `<button class="ghost sm" data-act="demote" title="移回灵感，下次周回顾再处理">降为灵感</button>`}
+      ${n.status === "done" ? "" : `<button class="ghost sm" data-act="demote" title="${esc(t("notes.demote_title"))}">${esc(t("notes.demote"))}</button>`}
     </div>`;
 }
 
@@ -205,7 +209,7 @@ async function loadNotes() {
   if (!list) return;
   const sort = effectiveSort();
   if (sort === "focus" && !list.children.length) {
-    list.innerHTML = `<div class="empty">正在按主攻方向计算相关度…</div>`;
+    list.innerHTML = `<div class="empty">${esc(t("notes.calculating_rel"))}</div>`;
   }
   let notes;
   try {
@@ -218,15 +222,15 @@ async function loadNotes() {
     });
   } catch (e) {
     if (seq !== loadSeq) return;
-    list.innerHTML = `<div class="empty">读取失败：${esc(e)}</div>`;
+    list.innerHTML = `<div class="empty">${esc(t("common.read_failed", { err: e }))}</div>`;
     return;
   }
   if (seq !== loadSeq) return;
   state.notes = new Map(notes.map((n) => [n.id, n]));
   if (!notes.length) {
     list.innerHTML = state.query
-      ? `<div class="empty">没有匹配的记录</div>`
-      : `<div class="empty">还没有记录。<br/>在任意窗口选中文字，按快捷键即可保存。</div>`;
+      ? `<div class="empty">${esc(t("notes.no_match"))}</div>`
+      : `<div class="empty">${esc(t("notes.empty_line1"))}<br/>${esc(t("notes.empty_line2"))}</div>`;
     return;
   }
   list.innerHTML = notes.map(renderCard).join("");
@@ -245,7 +249,7 @@ async function loadActionView(list, seq) {
     });
     if (seq !== undefined && seq !== loadSeq) return;
     state.notes = new Map(notes.map((n) => [n.id, n]));
-    list.innerHTML = notes.length ? notes.map(renderCard).join("") : `<div class="empty">没有匹配的记录</div>`;
+    list.innerHTML = notes.length ? notes.map(renderCard).join("") : `<div class="empty">${esc(t("notes.no_match"))}</div>`;
     bindCards();
     return;
   }
@@ -255,16 +259,16 @@ async function loadActionView(list, seq) {
   const done = q.items.filter((n) => n.status === "done");
   state.notes = new Map(open.map((n) => [n.id, n]));
   list.innerHTML = `
-    <p class="muted">放必须尽快开动的事，最多 ${q.limit} 项，满了要先完成或降为灵感。不进每周回顾，也不会提醒。采集时按 4 加入；每周回顾里也可以把灵感升级进来。</p>
+    <p class="muted">${esc(t("notes.action_desc", { limit: q.limit }))}</p>
     <div class="pinq" id="act-open">
-      <div class="pinq-head"><span>🎯 未完成</span><span class="muted">${open.length}/${q.limit}</span></div>
-      ${open.length ? open.map(pinRow).join("") : `<div class="muted empty-row">没有未完成的事项。</div>`}
+      <div class="pinq-head"><span>${esc(t("notes.action_open_head"))}</span><span class="muted">${open.length}/${q.limit}</span></div>
+      ${open.length ? open.map(pinRow).join("") : `<div class="muted empty-row">${esc(t("notes.action_empty"))}</div>`}
       <div class="msg err" data-f="pin-err"></div>
     </div>
-    ${open.length ? `<h3>详情与编辑</h3>${open.map(renderCard).join("")}` : ""}
+    ${open.length ? `<h3>${esc(t("notes.action_details"))}</h3>${open.map(renderCard).join("")}` : ""}
     ${done.length ? `
       <details class="pinq" id="act-done">
-        <summary class="pinq-head"><span>已完成 ${done.length}</span><span class="muted">取消勾选可放回（受上限约束）</span></summary>
+        <summary class="pinq-head"><span>${esc(t("notes.action_done_head", { count: done.length }))}</span><span class="muted">${esc(t("notes.action_done_hint"))}</span></summary>
         ${done.map(pinRow).join("")}
         <div class="msg err" data-f="pin-err"></div>
       </details>` : ""}`;
@@ -278,14 +282,14 @@ function renderCard(n) {
     return `
       <div class="card" data-id="${n.id}">
         <textarea data-f="content">${esc(n.content)}</textarea>
-        <textarea data-f="note" class="note-edit" placeholder="为什么记它 / 备注（可选）">${esc(n.note)}</textarea>
+        <textarea data-f="note" class="note-edit" placeholder="${esc(t("notes.note_edit_placeholder"))}">${esc(n.note)}</textarea>
         <div class="edit-row">
           <select data-f="category">
-            ${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === n.category ? "selected" : ""}>${v}</option>`).join("")}
+            ${CAT_ORDER.map((k) => `<option value="${k}" ${k === n.category ? "selected" : ""}>${esc(catLabel(k))}</option>`).join("")}
           </select>
           <span class="grow msg err" data-f="err"></span>
-          <button data-act="cancel">取消</button>
-          <button class="primary" data-act="save">保存</button>
+          <button data-act="cancel">${esc(t("common.cancel"))}</button>
+          <button class="primary" data-act="save">${esc(t("common.save"))}</button>
         </div>
       </div>`;
   }
@@ -293,53 +297,60 @@ function renderCard(n) {
   const hasSum = Boolean(n.ai_summary);
   const summaryHtml = state.editingSummary === n.id
     ? `<div class="sum-edit-row">
-         <input data-f="summary" maxlength="160" placeholder="写一句摘要（Enter 保存，Esc 取消）" value="${esc(n.ai_summary || "")}" />
-         <button class="primary" data-act="sum-save">保存</button>
-         ${hasSum ? `<button class="danger" data-act="sum-clear" title="清除摘要">清除</button>` : ""}
-         <button data-act="sum-cancel">取消</button>
+         <input data-f="summary" maxlength="160" placeholder="${esc(t("notes.sum_placeholder"))}" value="${esc(n.ai_summary || "")}" />
+         <button class="primary" data-act="sum-save">${esc(t("common.save"))}</button>
+         ${hasSum ? `<button class="danger" data-act="sum-clear" title="${esc(t("notes.sum_clear_title"))}">${esc(t("common.clear"))}</button>` : ""}
+         <button data-act="sum-cancel">${esc(t("common.cancel"))}</button>
        </div>`
     : hasSum
       ? `<div class="sum-row">
-           <div class="ai-summary" data-act="sum-edit" title="点击修改摘要">${esc(n.ai_summary)}</div>
-           <button class="sum-act ghost sm" data-act="sum-edit" title="修改摘要">编辑</button>
-           <button class="sum-act ghost sm danger" data-act="sum-clear" title="清除摘要">清除</button>
+           <div class="ai-summary" data-act="sum-edit" title="${esc(t("notes.sum_click_edit"))}">${esc(n.ai_summary)}</div>
+           <button class="sum-act ghost sm" data-act="sum-edit" title="${esc(t("notes.sum_edit_title"))}">${esc(t("common.edit"))}</button>
+           <button class="sum-act ghost sm danger" data-act="sum-clear" title="${esc(t("notes.sum_clear_title"))}">${esc(t("common.clear"))}</button>
          </div>`
       : "";
   const clampCls = expanded ? "" : hasSum ? "clamp clamp-2" : "clamp";
   const relHtml = typeof n.relevance === "number" && n.relevance > 0.05
-    ? `<span class="rel-meter" title="与当前主攻方向相关"><i style="width:${Math.round(n.relevance * 100)}%;opacity:${(0.35 + n.relevance * 0.65).toFixed(2)}"></i></span>`
+    ? `<span class="rel-meter" title="${esc(t("notes.rel_title"))}"><i style="width:${Math.round(n.relevance * 100)}%;opacity:${(0.35 + n.relevance * 0.65).toFixed(2)}"></i></span>`
     : "";
   return `
     <div class="card" data-id="${n.id}">
       ${summaryHtml}
-      <div class="content ${clampCls}" data-act="toggle" title="${expanded ? "点击收起" : "点击展开全文"}">${esc(n.content)}</div>
+      <div class="content ${clampCls}" data-act="toggle" title="${esc(expanded ? t("notes.click_collapse") : t("notes.click_expand"))}">${esc(n.content)}</div>
       ${state.editingWhy === n.id
-        ? `<input class="why-edit" data-f="why" maxlength="500" placeholder="为什么记它？Enter 保存，Esc 取消" value="${esc(n.note)}" />`
+        ? `<input class="why-edit" data-f="why" maxlength="500" placeholder="${esc(t("notes.why_inline_placeholder"))}" value="${esc(n.note)}" />`
         : n.note
-          ? `<div class="remark" data-act="why" title="点击修改">${esc(n.note)}</div>`
-          : `<span class="add-why" data-act="why">+ 写一句为什么记它</span>`}
+          ? `<div class="remark" data-act="why" title="${esc(t("notes.click_edit"))}">${esc(n.note)}</div>`
+          : `<span class="add-why" data-act="why">${esc(t("notes.add_why"))}</span>`}
       ${cardExtra(n)}
       <div class="meta">
-        <button class="star ${n.starred ? "on" : ""}" data-act="star" title="${n.starred ? "取消星标" : "标为重要"}">${n.starred ? "★" : "☆"}</button>
-        <span class="badge ${n.category}">${LABELS[n.category] || n.category}</span>
+        <button class="star ${n.starred ? "on" : ""}" data-act="star" title="${esc(n.starred ? t("notes.unstar") : t("notes.star"))}">${n.starred ? "★" : "☆"}</button>
+        <span class="badge ${n.category}">${esc(catLabel(n.category))}</span>
         ${relHtml}
         <span>${fmtTime(n.created_at)}</span>
         <span class="src" title="${esc(src)}">${esc(src)}</span>
         ${state.confirmDelete === n.id
-          ? `<span>确定删除？</span><button class="danger" data-act="del-yes">删除</button><button data-act="del-no">取消</button>`
-          : `${n.category === "inspiration" ? `<button data-act="promote" title="放进置顶的“下一个就办”">升为就办</button>` : ""}${!hasSum && n.content.length > 100 ? `<button data-act="sum-edit" title="手动写一句摘要">摘要</button>` : ""}<button data-act="edit">编辑</button><button class="danger" data-act="del">删除</button>`}
+          ? `<span>${esc(t("notes.confirm_delete"))}</span><button class="danger" data-act="del-yes">${esc(t("common.delete"))}</button><button data-act="del-no">${esc(t("common.cancel"))}</button>`
+          : `${n.category === "inspiration" ? `<button data-act="promote" title="${esc(t("notes.promote_title"))}">${esc(t("notes.promote"))}</button>` : ""}${!hasSum && n.content.length > 100 ? `<button data-act="sum-edit" title="${esc(t("notes.summary_btn_title"))}">${esc(t("notes.summary_btn"))}</button>` : ""}<button data-act="edit">${esc(t("common.edit"))}</button><button class="danger" data-act="del">${esc(t("common.delete"))}</button>`}
       </div>
     </div>`;
 }
 
 function cardExtra(n) {
   const bits = [];
-  if (n.category === "inspiration" && n.status === "planned") bits.push(`待办 ${esc(n.review_week || "")}${n.plan_text ? "：" + esc(n.plan_text) : ""}`);
-  if (n.category === "inspiration" && n.status === "done") bits.push("已完成");
-  if (n.category === "inspiration" && n.status === "archived") bits.push("已丢弃");
-  if (n.category === "skill" && n.tags?.length) bits.push(n.tags.map((t) => `#${esc(t)}`).join(" "));
-  if (n.category === "knowledge" && n.knowledge_category) bits.push(`分类：${esc(n.knowledge_category)}`);
-  if (n.category === "action") bits.push(n.status === "done" ? `已完成${n.done_at ? " " + fmtTime(n.done_at) : ""}` : "未完成");
+  const sep = window.synapseI18n.lang() === "en" ? ": " : "：";
+  if (n.category === "inspiration" && n.status === "planned") {
+    bits.push(esc(t("notes.extra_planned", { week: n.review_week || "", plan: n.plan_text ? sep + n.plan_text : "" })));
+  }
+  if (n.category === "inspiration" && n.status === "done") bits.push(esc(t("notes.extra_done")));
+  if (n.category === "inspiration" && n.status === "archived") bits.push(esc(t("notes.extra_archived")));
+  if (n.category === "skill" && n.tags?.length) bits.push(n.tags.map((tg) => `#${esc(tg)}`).join(" "));
+  if (n.category === "knowledge" && n.knowledge_category) bits.push(esc(t("notes.extra_kn_cat", { cat: n.knowledge_category })));
+  if (n.category === "action") {
+    bits.push(n.status === "done"
+      ? esc(t("notes.extra_action_done", { time: n.done_at ? " " + fmtTime(n.done_at) : "" }))
+      : esc(t("notes.extra_action_open")));
+  }
   return bits.length ? `<div class="extra">${bits.join(" · ")}</div>` : "";
 }
 
@@ -456,7 +467,7 @@ function bindCard(card) {
           if (n) n.starred = updated.starred;
           el.classList.toggle("on", on);
           el.textContent = on ? "★" : "☆";
-          el.title = on ? "取消星标" : "标为重要";
+          el.title = on ? t("notes.unstar") : t("notes.star");
         } catch (e) { cardError(card, e); }
         return;
       }
@@ -523,10 +534,16 @@ function hotkeyFromEvent(e) {
 }
 
 const THEME_OPTIONS = [
-  ["auto", "跟随系统", "linear-gradient(90deg, #e9e6e1 50%, #1c1f24 50%)"],
-  ["mist", "雾霭", "linear-gradient(135deg, #f3f1ed, #c9d3dd 60%, #d9c9bd)"],
-  ["night", "夜航", "linear-gradient(135deg, #1c1f24, #2c3a40 60%, #3a3346)"],
-  ["celadon", "青瓷", "linear-gradient(90deg, #2e3437 30%, #f1efea 30%, #f1efea 80%, #5f8f8b 80%)"],
+  ["auto", "settings.theme_auto", "linear-gradient(90deg, #e9e6e1 50%, #1c1f24 50%)"],
+  ["mist", "settings.theme_mist", "linear-gradient(135deg, #f3f1ed, #c9d3dd 60%, #d9c9bd)"],
+  ["night", "settings.theme_night", "linear-gradient(135deg, #1c1f24, #2c3a40 60%, #3a3346)"],
+  ["celadon", "settings.theme_celadon", "linear-gradient(90deg, #2e3437 30%, #f1efea 30%, #f1efea 80%, #5f8f8b 80%)"],
+];
+
+const LANG_OPTIONS = [
+  ["auto", "settings.lang_auto"],
+  ["zh", "settings.lang_zh"],
+  ["en", "settings.lang_en"],
 ];
 
 async function renderSettings() {
@@ -534,52 +551,59 @@ async function renderSettings() {
   try {
     s = await invoke("get_settings");
   } catch (e) {
-    main.innerHTML = `<div class="empty">读取设置失败：${esc(e)}</div>`;
+    main.innerHTML = `<div class="empty">${esc(t("settings.read_failed", { err: e }))}</div>`;
     return;
   }
   state.focus = s.focus || "";
   main.innerHTML = `
     <div class="settings">
-      <h2 class="page-title">设置</h2>
+      <h2 class="page-title">${esc(t("settings.title"))}</h2>
       <section>
-        <h2>当前主攻方向</h2>
-        <p class="muted">写下你近期正在推进的任务、项目或学习方向。填写后，笔记列表可选“与主攻方向相关”实时排序，修改后立即生效。</p>
-        <textarea id="focus-input" class="w-full" rows="2" placeholder="例如：用 Rust 和 Tauri 开发桌面效率工具，关注本地数据库与轻量界面">${esc(s.focus || "")}</textarea>
+        <h2>${esc(t("settings.focus_title"))}</h2>
+        <p class="muted">${esc(t("settings.focus_desc"))}</p>
+        <textarea id="focus-input" class="w-full" rows="2" placeholder="${esc(t("settings.focus_placeholder"))}">${esc(s.focus || "")}</textarea>
         <div class="edit-row">
-          <button class="primary" id="focus-save">保存</button>
-          <button id="focus-clear" ${s.focus ? "" : "hidden"}>清空</button>
+          <button class="primary" id="focus-save">${esc(t("common.save"))}</button>
+          <button id="focus-clear" ${s.focus ? "" : "hidden"}>${esc(t("settings.focus_clear"))}</button>
           <span class="msg grow" id="focus-msg"></span>
         </div>
       </section>
       <section>
-        <h2>外观</h2>
+        <h2>${esc(t("settings.appearance_title"))}</h2>
         <div class="theme-pick" id="theme-pick">
-          ${THEME_OPTIONS.map(([id, name, sw]) => `<button data-theme-id="${id}"><i style="background:${sw}"></i>${name}</button>`).join("")}
+          ${THEME_OPTIONS.map(([id, key, sw]) => `<button data-theme-id="${id}"><i style="background:${sw}"></i>${esc(t(key))}</button>`).join("")}
         </div>
-        <p class="muted">“跟随系统”时，Windows 浅色模式用雾霭，深色模式用夜航。</p>
+        <p class="muted">${esc(t("settings.theme_desc"))}</p>
       </section>
       <section>
-        <h2>采集快捷键</h2>
-        <p class="muted">选中文字后按下它，会弹出“灵感 / 技能 / 知识 / 下一个就办”四个按钮，按 1–4 直接保存；按 Tab 可以先写一句为什么记它。</p>
+        <h2>${esc(t("settings.lang_title"))}</h2>
+        <div class="lang-pick" id="lang-pick">
+          ${LANG_OPTIONS.map(([id, key]) => `<button data-lang-id="${id}">${esc(t(key))}</button>`).join("")}
+        </div>
+        <p class="muted">${esc(t("settings.lang_desc"))}</p>
+      </section>
+      <section>
+        <h2>${esc(t("settings.hk_capture_title"))}</h2>
+        <p class="muted">${esc(t("settings.hk_capture_desc"))}</p>
         <div class="hotkey-box" id="hk" tabindex="0">${esc(prettyHotkey(s.hotkey))}</div>
-        <div class="msg ${s.hotkey_error ? "err" : ""}" id="hk-msg">${esc(s.hotkey_error || "点击上面的框，然后按下新的组合键。Esc 取消。")}</div>
+        <div class="msg ${s.hotkey_error ? "err" : ""}" id="hk-msg">${esc(s.hotkey_error || t("settings.hk_hint"))}</div>
         <ul class="tips">
-          <li>必须包含 Ctrl、Alt 或 Shift；不支持 Win 键。</li>
-          <li>只能检测出被其他程序“全局”占用的组合。如果某个软件只在自己窗口里用这个组合（例如浏览器的 Ctrl+Shift+C），这里检测不到，试用时发现冲突就换一个。</li>
-          <li>推荐 Ctrl+Alt+字母，冲突最少。</li>
+          <li>${esc(t("settings.hk_tip1"))}</li>
+          <li>${esc(t("settings.hk_tip2"))}</li>
+          <li>${esc(t("settings.hk_tip3"))}</li>
         </ul>
       </section>
       <div id="search-hk"></div>
       <section>
-        <h2>开机自动启动</h2>
-        <label><input type="checkbox" id="autostart" ${s.autostart ? "checked" : ""}/> 登录 Windows 后自动在托盘运行</label>
+        <h2>${esc(t("settings.autostart_title"))}</h2>
+        <label><input type="checkbox" id="autostart" ${s.autostart ? "checked" : ""}/> ${esc(t("settings.autostart_label"))}</label>
         <div class="msg" id="as-msg"></div>
       </section>
       <section>
-        <h2>数据位置</h2>
+        <h2>${esc(t("settings.data_title"))}</h2>
         <p><code>${esc(s.data_dir)}\\synapse.db</code></p>
-        <p class="muted">所有记录保存在本机。想备份到云端，在下方“云端备份”里选择 Google Drive、OneDrive 等同步软件的文件夹。</p>
-        <p class="muted">取词失败时，同目录下的 <code>capture.log</code> 记录了每次取词的步骤（不含选中的正文），把相关几行发给开发者即可定位原因。</p>
+        <p class="muted">${esc(t("settings.data_desc1"))}</p>
+        <p class="muted">${t("settings.data_desc2")}</p>
       </section>
       <div id="phase3-extra"></div>
       <div id="settings-extra"></div>
@@ -595,10 +619,10 @@ async function renderSettings() {
       focusInput.value = saved;
       focusClear.hidden = !saved;
       focusMsg.className = "msg ok";
-      focusMsg.textContent = saved ? "已保存，按主攻方向排序会立即按新内容计算。" : "已清空主攻方向。";
+      focusMsg.textContent = saved ? t("settings.focus_saved") : t("settings.focus_cleared");
     } catch (err) {
       focusMsg.className = "msg err";
-      focusMsg.textContent = "保存失败：" + err;
+      focusMsg.textContent = t("common.save_failed", { err });
     }
   };
   document.getElementById("focus-save").addEventListener("click", () => saveFocus(focusInput.value));
@@ -611,6 +635,16 @@ async function renderSettings() {
   const markTheme = () => pick.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.themeId === window.synapseTheme.get()));
   pick.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { window.synapseTheme.set(b.dataset.themeId); markTheme(); }));
   markTheme();
+
+  const langPick = document.getElementById("lang-pick");
+  const markLang = () => langPick.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.langId === window.synapseI18n.get()));
+  langPick.querySelectorAll("button").forEach((b) => b.addEventListener("click", async () => {
+    const next = b.dataset.langId;
+    window.synapseI18n.set(next);
+    try { await invoke("set_language", { language: next }); } catch (e) { console.error(e); }
+  }));
+  markLang();
+
   renderPhase3Settings(document.getElementById("phase3-extra"));
   renderSettingsExtra(document.getElementById("settings-extra"));
 
@@ -630,9 +664,9 @@ async function renderSettings() {
   const onKey = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.key === "Escape") { box.textContent = prettyHotkey(s.hotkey); return stop("已取消。", ""); }
+    if (e.key === "Escape") { box.textContent = prettyHotkey(s.hotkey); return stop(t("settings.hk_cancelled"), ""); }
     const hk = hotkeyFromEvent(e);
-    if (!hk) { box.textContent = "请继续按下一个普通键…"; return; }
+    if (!hk) { box.textContent = t("settings.hk_need_key"); return; }
     box.textContent = prettyHotkey(hk);
     try {
       // set_hotkey 会自己注册新键，录制期间的暂停状态要先恢复，避免旧键丢失
@@ -642,7 +676,7 @@ async function renderSettings() {
       recording = false;
       box.classList.remove("recording");
       window.removeEventListener("keydown", onKey, true);
-      msg.textContent = `已改为 ${prettyHotkey(saved)}，立即生效。`;
+      msg.textContent = t("settings.hk_changed", { hk: prettyHotkey(saved) });
       msg.className = "msg ok";
     } catch (err) {
       box.textContent = prettyHotkey(s.hotkey);
@@ -654,7 +688,7 @@ async function renderSettings() {
     if (recording) return;
     recording = true;
     box.classList.add("recording");
-    box.textContent = "请按下组合键…";
+    box.textContent = t("settings.hk_press");
     msg.textContent = "";
     await invoke("pause_hotkey", { paused: true }).catch(() => {});
     window.addEventListener("keydown", onKey, true);
@@ -666,10 +700,10 @@ async function renderSettings() {
     try {
       const on = await invoke("set_autostart", { enabled: e.target.checked });
       e.target.checked = on;
-      m.textContent = on ? "已开启。" : "已关闭。";
+      m.textContent = on ? t("common.on") : t("common.off");
       m.className = "msg ok";
     } catch (err) {
-      m.textContent = "设置失败：" + err;
+      m.textContent = t("settings.autostart_failed", { err });
       m.className = "msg err";
     }
   });
@@ -679,6 +713,11 @@ async function renderSettings() {
 
 // 列表滚动后才给吸顶的搜索栏加底色，平时保持透明
 main.addEventListener("scroll", () => document.body.classList.toggle("scrolled", main.scrollTop > 4), { passive: true });
+
+window.synapseI18n.onChange(() => {
+  setView(state.view);
+  if (typeof refreshReviewBadge === "function") refreshReviewBadge();
+});
 
 listen("notes-changed", () => {
   refreshCounts();
@@ -707,11 +746,11 @@ listen("embeddings-progress", (ev) => {
     if (running) {
       el.hidden = false;
       el.className = "rv-note";
-      el.textContent = `正在为历史笔记计算语义向量（${done}/${total}），先按已有数据展示，完成后自动更新…`;
+      el.textContent = t("notes.embed_running", { done, total });
     } else if (error) {
       el.hidden = false;
       el.className = "rv-note msg err";
-      el.textContent = `部分笔记向量计算中断（已保存 ${done}/${total} 条进度，下次会从断点继续）：${error}`;
+      el.textContent = t("notes.embed_error", { done, total, err: error });
     } else {
       el.hidden = true;
     }

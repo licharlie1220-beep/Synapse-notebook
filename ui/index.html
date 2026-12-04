@@ -6,21 +6,22 @@
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="theme.js"></script>
+  <script src="i18n.js"></script>
 </head>
 <body>
   <nav id="nav">
-    <h1>Synapse 笔记</h1>
-    <a data-view="all"><span>全部</span><span class="count" data-count="all"></span></a>
-    <a data-view="inspiration"><span><i class="dot" style="background:var(--c-inspiration)"></i>灵感</span><span class="count" data-count="inspiration"></span></a>
-    <a data-view="skill"><span><i class="dot" style="background:var(--c-skill)"></i>技能</span><span class="count" data-count="skill"></span></a>
-    <a data-view="knowledge"><span><i class="dot" style="background:var(--c-knowledge)"></i>知识</span><span class="count" data-count="knowledge"></span></a>
-    <a data-view="action"><span><i class="dot" style="background:var(--c-action)"></i>下一个就办</span><span class="count" data-count="action"></span></a>
+    <h1 data-i18n="app.title">Synapse 笔记</h1>
+    <a data-view="all"><span data-i18n="nav.all">全部</span><span class="count" data-count="all"></span></a>
+    <a data-view="inspiration"><span><i class="dot" style="background:var(--c-inspiration)"></i><span data-i18n="cat.inspiration">灵感</span></span><span class="count" data-count="inspiration"></span></a>
+    <a data-view="skill"><span><i class="dot" style="background:var(--c-skill)"></i><span data-i18n="cat.skill">技能</span></span><span class="count" data-count="skill"></span></a>
+    <a data-view="knowledge"><span><i class="dot" style="background:var(--c-knowledge)"></i><span data-i18n="cat.knowledge">知识</span></span><span class="count" data-count="knowledge"></span></a>
+    <a data-view="action"><span><i class="dot" style="background:var(--c-action)"></i><span data-i18n="cat.action">下一个就办</span></span><span class="count" data-count="action"></span></a>
     <div class="sep"></div>
-    <a data-view="skills"><span>找技能</span></a>
-    <a data-view="review"><span>每周回顾</span><span class="badge-due" id="review-badge" hidden></span></a>
-    <a data-view="todos"><span>下周待办</span></a>
+    <a data-view="skills"><span data-i18n="nav.skills">找技能</span></a>
+    <a data-view="review"><span data-i18n="nav.review">每周回顾</span><span class="badge-due" id="review-badge" hidden></span></a>
+    <a data-view="todos"><span data-i18n="nav.todos">下周待办</span></a>
     <div class="spacer"></div>
-    <a data-view="settings"><span>设置</span></a>
+    <a data-view="settings"><span data-i18n="nav.settings">设置</span></a>
   </nav>
   <main id="main"></main>
   <script src="main.js"></script>

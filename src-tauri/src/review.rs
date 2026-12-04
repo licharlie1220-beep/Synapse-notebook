@@ -1,5 +1,6 @@
 //! 第二期：每周回顾、下周待办、可选的 AI 建议。
 
+use crate::i18n::{self, Lang};
 use crate::schedule::{self, Schedule};
 use crate::{ai, db, AppState, CmdResult};
 use chrono::{Local, NaiveDateTime};
@@ -81,7 +82,7 @@ pub fn spawn_scheduler(app: AppHandle) {
 
 fn check_due(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let should_notify = {
+    let notify_lang = {
         let conn = state.db.lock().unwrap();
         let cur = current(&conn);
         if !cur.due {
@@ -95,17 +96,20 @@ fn check_due(app: &AppHandle) {
         if !prompted || snooze_over {
             let _ = db::set_setting(&conn, K_PROMPTED, &cur.period);
             let _ = db::set_setting(&conn, K_SNOOZE, "");
-            true
+            Some(i18n::current(&conn))
         } else {
-            false
+            None
         }
     };
-    if should_notify {
+    if let Some(lang) = notify_lang {
         let _ = app
             .notification()
             .builder()
-            .title("该做每周回顾了")
-            .body("整理这周收集的灵感、技能和知识，给下周排个计划。")
+            .title(lang.pick("该做每周回顾了", "Time for your weekly review"))
+            .body(lang.pick(
+                "整理这周收集的灵感、技能和知识，给下周排个计划。",
+                "Organize the inspirations, skills, and knowledge you saved this week and plan next week.",
+            ))
             .show();
         crate::show_main(app, Some("review"));
     }
@@ -194,6 +198,7 @@ pub fn ai_config(conn: &rusqlite::Connection) -> Option<ai::Config> {
 }
 
 fn ai_status_of(conn: &rusqlite::Connection) -> AiStatus {
+    let lang = i18n::current(conn);
     let cur = current_provider(conn);
     let providers: Vec<ProviderStatus> = ai::PROVIDERS
         .iter()
@@ -201,7 +206,7 @@ fn ai_status_of(conn: &rusqlite::Connection) -> AiStatus {
             let c = config_of(conn, p, String::new());
             ProviderStatus {
                 id: p.id(),
-                name: p.name(),
+                name: p.name_for(lang),
                 configured: ai::load_key(p).is_some(),
                 can_embed: c.can_embed(),
                 model: c.model,
@@ -214,7 +219,7 @@ fn ai_status_of(conn: &rusqlite::Connection) -> AiStatus {
     AiStatus {
         configured: me.configured,
         provider: cur.id(),
-        name: cur.name(),
+        name: cur.name_for(lang),
         model: me.model.clone(),
         can_embed: me.can_embed,
         auto_summarize: db::get_auto_summarize(conn),
@@ -341,7 +346,8 @@ pub fn list_reviews(state: State<AppState>) -> CmdResult<Vec<db::Review>> {
 }
 
 /// 本次回顾处理过的条目（reviewed_at 晚于回顾开始时间）。
-fn reviewed_since(conn: &rusqlite::Connection, since: i64) -> CmdResult<Vec<(String, String, String)>> {
+/// 返回 (cat_key, status, display_label, content, outcome)。
+fn reviewed_since_raw(conn: &rusqlite::Connection, since: i64, lang: Lang) -> CmdResult<Vec<(String, String, String, String, String)>> {
     let mut stmt = conn
         .prepare(
             "SELECT category, content, status, plan_text, knowledge_category, tags FROM notes
@@ -351,32 +357,54 @@ fn reviewed_since(conn: &rusqlite::Connection, since: i64) -> CmdResult<Vec<(Str
     let rows = stmt
         .query_map([since], |r| {
             let cat: String = r.get(0)?;
+            let content: String = r.get(1)?;
             let status: String = r.get(2)?;
             let plan: Option<String> = r.get(3)?;
             let kc: Option<String> = r.get(4)?;
             let tags: String = r.get(5)?;
             let outcome = match (cat.as_str(), status.as_str()) {
-                ("inspiration", "planned") => format!("排进下周：{}", plan.unwrap_or_default()),
-                ("inspiration", "archived") => "丢弃".into(),
-                ("inspiration", _) => "先留着".into(),
+                ("inspiration", "planned") => {
+                    let p = plan.unwrap_or_default();
+                    if lang.is_en() {
+                        if p.is_empty() { "Planned for next week".into() } else { format!("Planned: {p}") }
+                    } else {
+                        format!("排进下周：{p}")
+                    }
+                }
+                ("inspiration", "archived") => lang.pick("丢弃", "Archived").into(),
+                ("inspiration", _) => lang.pick("先留着", "Kept for later").into(),
                 ("skill", _) => {
                     let list: Vec<String> = serde_json::from_str(&tags).unwrap_or_default();
-                    format!("标签：{}", list.join("、"))
+                    if lang.is_en() {
+                        format!("Tags: {}", list.join(", "))
+                    } else {
+                        format!("标签：{}", list.join("、"))
+                    }
                 }
-                ("knowledge", _) => format!("分类：{}", kc.unwrap_or_default()),
-                ("action", _) => "升级为“下一个就办”".into(),
-                _ => status,
+                ("knowledge", _) => {
+                    let c = kc.unwrap_or_default();
+                    if lang.is_en() { format!("Category: {c}") } else { format!("分类：{c}") }
+                }
+                ("action", _) => lang.pick("升级为“下一个就办”", "Promoted to Next Action").into(),
+                _ => status.clone(),
             };
             let label = match cat.as_str() {
-                "inspiration" => "灵感",
-                "skill" => "技能",
-                "action" => "下一个就办",
-                _ => "知识",
+                "inspiration" => lang.pick("灵感", "Inspiration"),
+                "skill" => lang.pick("技能", "Skill"),
+                "action" => lang.pick("下一个就办", "Next Action"),
+                _ => lang.pick("知识", "Knowledge"),
             };
-            Ok((label.to_string(), r.get::<_, String>(1)?, outcome))
+            Ok((cat, status, label.to_string(), content, outcome))
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn reviewed_since(conn: &rusqlite::Connection, since: i64, lang: Lang) -> CmdResult<Vec<(String, String, String)>> {
+    Ok(reviewed_since_raw(conn, since, lang)?
+        .into_iter()
+        .map(|(_, _, label, content, outcome)| (label, content, outcome))
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -389,28 +417,30 @@ pub struct ReviewProgress {
 #[tauri::command]
 pub fn begin_review(state: State<AppState>) -> CmdResult<ReviewProgress> {
     let conn = state.db.lock().unwrap();
+    let lang = i18n::current(&conn);
     let cur = current(&conn);
     let review = db::ensure_review(&conn, &cur.period, &cur.target_week)?;
-    let handled = reviewed_since(&conn, review.created_at)?;
+    let handled = reviewed_since(&conn, review.created_at, lang)?;
     Ok(ReviewProgress { review, handled })
 }
 
 #[tauri::command]
 pub fn complete_review(app: AppHandle, state: State<AppState>, summary: String) -> CmdResult<db::Review> {
     let conn = state.db.lock().unwrap();
+    let lang = i18n::current(&conn);
     let cur = current(&conn);
     let review = db::ensure_review(&conn, &cur.period, &cur.target_week)?;
-    let handled = reviewed_since(&conn, review.created_at)?;
-    let count = |label: &str, pred: &dyn Fn(&str) -> bool| {
-        handled.iter().filter(|(c, _, o)| c == label && pred(o)).count()
+    let handled = reviewed_since_raw(&conn, review.created_at, lang)?;
+    let count = |cat: &str, pred: &dyn Fn(&str) -> bool| {
+        handled.iter().filter(|(c, st, _, _, _)| c == cat && pred(st)).count()
     };
     let stats = json!({
-        "planned": count("灵感", &|o| o.starts_with("排进下周")),
-        "kept": count("灵感", &|o| o == "先留着"),
-        "archived": count("灵感", &|o| o == "丢弃"),
-        "promoted": count("下一个就办", &|_| true),
-        "skills": count("技能", &|_| true),
-        "knowledge": count("知识", &|_| true),
+        "planned": count("inspiration", &|st| st == "planned"),
+        "kept": count("inspiration", &|st| st != "planned" && st != "archived"),
+        "archived": count("inspiration", &|st| st == "archived"),
+        "promoted": count("action", &|_| true),
+        "skills": count("skill", &|_| true),
+        "knowledge": count("knowledge", &|_| true),
     });
     let r = db::complete_review(&conn, &cur.period, summary.trim(), &stats)?;
     let _ = db::set_setting(&conn, K_SNOOZE, "");
@@ -437,9 +467,14 @@ pub async fn ai_set_key(
     base_url: Option<String>,
     embed_model: Option<String>,
 ) -> CmdResult<()> {
-    let p = ai::Provider::parse(&provider).ok_or("未知的 AI 服务")?;
+    let lang = i18n::current(&app.state::<AppState>().db.lock().unwrap());
+    let p = ai::Provider::parse(&provider).ok_or_else(|| lang.pick("未知的 AI 服务", "Unknown AI provider"))?;
     let key = key.trim().to_string();
-    let key = if key.is_empty() { ai::load_key(p).ok_or("请填写 API 密钥")? } else { key };
+    let key = if key.is_empty() {
+        ai::load_key(p).ok_or_else(|| lang.pick("请填写 API 密钥", "Please enter an API key"))?
+    } else {
+        key
+    };
     let model = model.trim();
     let cfg = ai::Config {
         provider: p,
@@ -455,10 +490,10 @@ pub async fn ai_set_key(
         },
     };
     if p == ai::Provider::OpenAi && cfg.base_url.is_empty() {
-        return Err("请填写接口地址。".into());
+        return Err(lang.pick("请填写接口地址。", "Please enter an endpoint URL.").into());
     }
     let c2 = cfg.clone();
-    tauri::async_runtime::spawn_blocking(move || ai::test(&c2)).await.map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || ai::test(&c2, lang)).await.map_err(|e| e.to_string())??;
     ai::save_key(p, &key)?;
     let state = app.state::<AppState>();
     let conn = state.db.lock().unwrap();
@@ -473,12 +508,17 @@ pub async fn ai_set_key(
 
 /// 删除某个服务的密钥。
 #[tauri::command]
-pub fn ai_clear_key(provider: String) -> CmdResult<()> {
-    ai::delete_key(ai::Provider::parse(&provider).ok_or("未知的 AI 服务")?)
+pub fn ai_clear_key(state: State<AppState>, provider: String) -> CmdResult<()> {
+    let lang = i18n::current(&state.db.lock().unwrap());
+    ai::delete_key(ai::Provider::parse(&provider).ok_or_else(|| lang.pick("未知的 AI 服务", "Unknown AI provider"))?)
 }
 
-fn ai_ctx(app: &AppHandle) -> CmdResult<ai::Config> {
-    ai_config(&app.state::<AppState>().db.lock().unwrap()).ok_or_else(|| "未配置 AI 服务".to_string())
+fn ai_ctx(app: &AppHandle) -> CmdResult<(ai::Config, Lang)> {
+    let state = app.state::<AppState>();
+    let conn = state.db.lock().unwrap();
+    let lang = i18n::current(&conn);
+    let cfg = ai_config(&conn).ok_or_else(|| lang.pick("未配置 AI 服务", "AI service is not configured").to_string())?;
+    Ok((cfg, lang))
 }
 
 fn load_notes(app: &AppHandle, ids: &[String]) -> CmdResult<Vec<db::Note>> {
@@ -488,12 +528,12 @@ fn load_notes(app: &AppHandle, ids: &[String]) -> CmdResult<Vec<db::Note>> {
 /// 返回与 ids 一一对应的建议标签。只给建议，不写库，由用户确认后保存。
 #[tauri::command]
 pub async fn ai_suggest_tags(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<Vec<String>>> {
-    let cfg = ai_ctx(&app)?;
+    let (cfg, lang) = ai_ctx(&app)?;
     let notes = load_notes(&app, &ids)?;
     let existing = db::all_tags(&app.state::<AppState>().db.lock().unwrap())?;
     tauri::async_runtime::spawn_blocking(move || {
         let items: Vec<ai::Item> = notes.iter().map(|n| ai::Item { content: &n.content, note: &n.note }).collect();
-        ai::suggest_skill_tags(&cfg, &items, &existing)
+        ai::suggest_skill_tags(&cfg, &items, &existing, lang)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -501,12 +541,12 @@ pub async fn ai_suggest_tags(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<
 
 #[tauri::command]
 pub async fn ai_suggest_categories(app: AppHandle, ids: Vec<String>) -> CmdResult<Vec<String>> {
-    let cfg = ai_ctx(&app)?;
+    let (cfg, lang) = ai_ctx(&app)?;
     let notes = load_notes(&app, &ids)?;
     let existing = db::all_knowledge_categories(&app.state::<AppState>().db.lock().unwrap())?;
     tauri::async_runtime::spawn_blocking(move || {
         let items: Vec<ai::Item> = notes.iter().map(|n| ai::Item { content: &n.content, note: &n.note }).collect();
-        ai::suggest_knowledge_categories(&cfg, &items, &existing)
+        ai::suggest_knowledge_categories(&cfg, &items, &existing, lang)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -514,19 +554,19 @@ pub async fn ai_suggest_categories(app: AppHandle, ids: Vec<String>) -> CmdResul
 
 #[tauri::command]
 pub async fn ai_summary(app: AppHandle) -> CmdResult<String> {
-    let cfg = ai_ctx(&app)?;
+    let (cfg, lang) = ai_ctx(&app)?;
     let handled = {
         let state = app.state::<AppState>();
         let conn = state.db.lock().unwrap();
         let cur = current(&conn);
         let review = db::ensure_review(&conn, &cur.period, &cur.target_week)?;
-        reviewed_since(&conn, review.created_at)?
+        reviewed_since(&conn, review.created_at, lang)?
     };
     if handled.is_empty() {
-        return Err("这次回顾还没有处理任何条目。".into());
+        return Err(lang.pick("这次回顾还没有处理任何条目。", "No items have been processed in this review yet.").into());
     }
     let digest = ai::digest(&handled);
-    tauri::async_runtime::spawn_blocking(move || ai::weekly_summary(&cfg, &digest))
+    tauri::async_runtime::spawn_blocking(move || ai::weekly_summary(&cfg, &digest, lang))
         .await
         .map_err(|e| e.to_string())?
 }

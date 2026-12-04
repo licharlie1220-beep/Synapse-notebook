@@ -117,7 +117,7 @@ ul.tips li + li { margin-top: 2px; }
 .rv-note { border: 1px dashed var(--line); border-radius: var(--r-md); background: var(--remark-bg); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); color: var(--muted); margin-bottom: var(--sp-3); }
 
 /* ===== 主窗口布局 ===== */
-body:not(.cap) { display: grid; grid-template-columns: 196px 1fr; height: 100vh; overflow: hidden; }
+body:not(.cap) { display: grid; grid-template-columns: 212px 1fr; height: 100vh; overflow: hidden; }
 nav {
   display: flex; flex-direction: column; gap: 2px;
   background: var(--nav-bg); color: var(--nav-text); border-right: 1px solid var(--line);
@@ -277,6 +277,7 @@ body.cap { background: var(--cap-bg); border: 1px solid var(--card-line); overfl
 .cap .why:not(:focus) { color: var(--muted); }
 /* “下一个就办”字多，给第 4 个按钮多留一点宽度，避免顶到边 */
 .cap .buttons { display: grid; grid-template-columns: repeat(3, 1fr) 1.3fr; gap: 6px; }
+html[lang="en"] .cap .buttons { grid-template-columns: 1.15fr 0.78fr 1.12fr 1.25fr; }
 .cap .buttons button {
   --b: var(--accent);
   min-height: 40px; padding: 0 var(--sp-1); font-weight: 600; border-radius: var(--r-md);
@@ -286,6 +287,10 @@ body.cap { background: var(--cap-bg); border: 1px solid var(--card-line); overfl
   border: 1px solid color-mix(in srgb, var(--b) 35%, transparent);
   box-shadow: 0 6px 16px -10px var(--b);
 }
+html[lang="en"] .cap .buttons button { font-size: 13px; gap: 4px; }
+.lang-pick { display: flex; gap: 8px; flex-wrap: wrap; }
+.lang-pick button { min-width: 108px; }
+.lang-pick button.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
 .cap .buttons button:hover:not(:disabled) { background: var(--b); color: #fff; border-color: var(--b); }
 .cap .buttons button.full { opacity: .45; }
 .cap .b-inspiration { --b: var(--c-inspiration) !important; }
