@@ -8,6 +8,8 @@
 
 use serde::Serialize;
 
+use crate::i18n::Lang;
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Capture {
     pub text: Option<String>,
@@ -20,14 +22,14 @@ pub struct Capture {
 }
 
 #[cfg(windows)]
-pub fn capture() -> Capture {
-    win::capture()
+pub fn capture(lang: Lang) -> Capture {
+    win::capture(lang)
 }
 
 #[cfg(not(windows))]
-pub fn capture() -> Capture {
+pub fn capture(lang: Lang) -> Capture {
     Capture {
-        error: Some("当前系统不支持划词采集（仅支持 Windows）".into()),
+        error: Some(lang.pick("当前系统不支持划词采集（仅支持 Windows）", "Text capture is only supported on Windows.").into()),
         ..Default::default()
     }
 }
@@ -35,6 +37,7 @@ pub fn capture() -> Capture {
 #[cfg(windows)]
 mod win {
     use super::Capture;
+    use crate::i18n::Lang;
     use std::mem::size_of;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
@@ -207,7 +210,7 @@ mod win {
         }
     }
 
-    pub fn capture() -> Capture {
+    pub fn capture(lang: Lang) -> Capture {
         let hwnd = unsafe { GetForegroundWindow() };
         let source_title = window_title(hwnd);
         let source_app = process_name(hwnd);
@@ -222,7 +225,10 @@ mod win {
 
         let mut cb = match arboard::Clipboard::new() {
             Ok(c) => c,
-            Err(e) => return done(None, Some(&format!("无法打开剪贴板：{e}")), log),
+            Err(e) => {
+                let msg = if lang.is_en() { format!("Cannot open the clipboard: {e}") } else { format!("无法打开剪贴板：{e}") };
+                return done(None, Some(&msg), log);
+            }
         };
         let saved = if let Ok(t) = cb.get_text() {
             Saved::Text(t)
@@ -268,8 +274,14 @@ mod win {
 
         match text {
             Some(t) => done(Some(t), None, log),
-            None if clipboard_changed => done(None, Some("复制到的内容不是文字。如果这是 PDF，它可能是扫描件或图片，没有可复制的文字层。"), log),
-            None => done(None, Some("没有取到选中的文字。请确认已选中文字；也可以试试先手动 Ctrl+C，若手动也复制不了，说明该内容禁止复制或没有文字层。"), log),
+            None if clipboard_changed => done(None, Some(lang.pick(
+                "复制到的内容不是文字。如果这是 PDF，它可能是扫描件或图片，没有可复制的文字层。",
+                "The copied content is not text. If this is a PDF, it may be a scan or image with no text layer.",
+            )), log),
+            None => done(None, Some(lang.pick(
+                "没有取到选中的文字。请确认已选中文字；也可以试试先手动 Ctrl+C，若手动也复制不了，说明该内容禁止复制或没有文字层。",
+                "No selected text was captured. Make sure text is selected, or try Ctrl+C manually; if that fails too, the content is copy-protected or has no text layer.",
+            )), log),
         }
     }
 }

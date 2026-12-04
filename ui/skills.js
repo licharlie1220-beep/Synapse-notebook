@@ -9,12 +9,12 @@ async function renderSkills(autoQuery) {
   if (autoQuery) sk.query = autoQuery;
   main.innerHTML = `
     <div class="rv">
-      <h2 class="page-title">找技能</h2>
-      <p class="muted">描述你接下来要做的任务，从收集的技能里找出相关的，挑选后复制给 AI 或自己参考。也可以在任何输入框里选中任务描述，按检索快捷键直接来到这里。</p>
-      <textarea id="sk-q" class="w-full" rows="4" placeholder="例如：做一个 Windows 托盘小工具，需要全局快捷键和本地数据库">${esc(sk.query)}</textarea>
+      <h2 class="page-title">${esc(t("skills.title"))}</h2>
+      <p class="muted">${esc(t("skills.desc"))}</p>
+      <textarea id="sk-q" class="w-full" rows="4" placeholder="${esc(t("skills.placeholder"))}">${esc(sk.query)}</textarea>
       <div class="edit-row">
         <span class="muted grow" id="sk-mode"></span>
-        <button class="primary" id="sk-go">检索（Ctrl+Enter）</button>
+        <button class="primary" id="sk-go">${esc(t("skills.search_btn"))}</button>
       </div>
       <div id="sk-results"></div>
     </div>`;
@@ -32,10 +32,10 @@ async function runSkillSearch() {
   sk.query = q.value.trim();
   const out = document.getElementById("sk-results");
   const mode = document.getElementById("sk-mode");
-  if (!sk.query) { mode.textContent = "先描述一下你要做的任务。"; return; }
+  if (!sk.query) { mode.textContent = t("skills.empty_query"); return; }
   sk.busy = true;
   mode.className = "muted";
-  mode.textContent = "检索中…（第一次使用 AI 检索时，需要先为所有技能计算向量，会慢一些）";
+  mode.textContent = t("skills.searching");
   out.innerHTML = "";
   try {
     sk.result = await invoke("search_skills", { query: sk.query });
@@ -55,9 +55,13 @@ function renderSkillResults() {
   const r = sk.result;
   if (!out || !r) return;
   mode.className = r.warning ? "msg err" : "muted";
-  mode.textContent = r.warning || (r.mode === "semantic" ? `语义检索（${r.provider}）` : r.provider ? `关键词检索（${r.provider} 不支持语义检索，按字面和标签匹配）` : "关键词检索（未配置 AI，按字面和标签匹配）");
+  mode.textContent = r.warning || (r.mode === "semantic"
+    ? t("skills.mode_semantic", { provider: r.provider })
+    : r.provider
+      ? t("skills.mode_kw_no_embed", { provider: r.provider })
+      : t("skills.mode_kw_no_ai"));
   if (!r.hits.length) {
-    out.innerHTML = `<div class="empty">没有找到相关技能。<br/>可以换个说法，或在每周回顾时给技能多打几个标签。</div>`;
+    out.innerHTML = `<div class="empty">${esc(t("skills.no_hits1"))}<br/>${esc(t("skills.no_hits2"))}</div>`;
     return;
   }
   out.innerHTML = `
@@ -68,17 +72,19 @@ function renderSkillResults() {
           <div class="grow">
             <div class="content clamp">${esc(h.note.content)}</div>
             ${h.note.note ? `<div class="remark">${esc(h.note.note)}</div>` : ""}
-            <div class="extra">${h.note.tags.map((t) => `#${esc(t)}`).join(" ")}</div>
-            <div class="why-match">匹配：${esc(h.reasons.join("；"))}</div>
+            <div class="extra">${h.note.tags.map((tg) => `#${esc(tg)}`).join(" ")}</div>
+            <div class="why-match">${esc(t("skills.match", { reasons: h.reasons.join(t("skills.match_sep")) }))}</div>
           </div>
         </div>
       </label>`).join("")}
     <div class="sk-bar">
       <span id="sk-count" class="muted grow"></span>
-      <button id="sk-copy" class="primary">复制选中的技能</button>
+      <button id="sk-copy" class="primary">${esc(t("skills.copy"))}</button>
     </div>`;
   const update = () => {
-    document.getElementById("sk-count").textContent = sk.selected.size ? `已选 ${sk.selected.size} 条` : "勾选要用的技能";
+    document.getElementById("sk-count").textContent = sk.selected.size
+      ? t("skills.selected", { count: sk.selected.size })
+      : t("skills.select_hint");
     document.getElementById("sk-copy").disabled = !sk.selected.size;
   };
   out.querySelectorAll(".sk-hit").forEach((card) => {
@@ -89,8 +95,8 @@ function renderSkillResults() {
   });
   document.getElementById("sk-copy").addEventListener("click", async () => {
     const chosen = r.hits.filter((h) => sk.selected.has(h.note.id));
-    const text = `我接下来要做的任务：${sk.query}\n\n可参考我整理的这些技能：\n` +
-      chosen.map((h, i) => `${i + 1}. ${h.note.content}${h.note.note ? `（备注：${h.note.note}）` : ""}`).join("\n");
+    const text = t("skills.copy_header", { query: sk.query }) +
+      chosen.map((h, i) => `${i + 1}. ${h.note.content}${h.note.note ? t("skills.copy_note", { note: h.note.note }) : ""}`).join("\n");
     const btn = document.getElementById("sk-copy");
     try {
       await navigator.clipboard.writeText(text);
@@ -101,8 +107,8 @@ function renderSkillResults() {
       document.execCommand("copy");
       ta.remove();
     }
-    btn.textContent = "已复制，可以粘贴给 AI 了";
-    setTimeout(() => { btn.textContent = "复制选中的技能"; }, 2000);
+    btn.textContent = t("skills.copied");
+    setTimeout(() => { btn.textContent = t("skills.copy"); }, 2000);
   });
   update();
 }
@@ -131,9 +137,9 @@ function setupRecorder(box, msg, kind, current) {
   const onKey = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.key === "Escape") { box.textContent = prettyHotkey(cur); return stop("已取消。", ""); }
+    if (e.key === "Escape") { box.textContent = prettyHotkey(cur); return stop(t("settings.hk_cancelled"), ""); }
     const hk = hotkeyFromEvent(e);
-    if (!hk) { box.textContent = "请继续按下一个普通键…"; return; }
+    if (!hk) { box.textContent = t("settings.hk_need_key"); return; }
     box.textContent = prettyHotkey(hk);
     await invoke("pause_hotkey", { paused: false }).catch(() => {});
     try {
@@ -141,7 +147,7 @@ function setupRecorder(box, msg, kind, current) {
       recording = false;
       box.classList.remove("recording");
       window.removeEventListener("keydown", onKey, true);
-      msg.textContent = `已改为 ${prettyHotkey(cur)}，立即生效。`;
+      msg.textContent = t("settings.hk_changed", { hk: prettyHotkey(cur) });
       msg.className = "msg ok";
     } catch (err) {
       box.textContent = prettyHotkey(cur);
@@ -152,7 +158,7 @@ function setupRecorder(box, msg, kind, current) {
     if (recording) return;
     recording = true;
     box.classList.add("recording");
-    box.textContent = "请按下组合键…";
+    box.textContent = t("settings.hk_press");
     msg.textContent = "";
     await invoke("pause_hotkey", { paused: true }).catch(() => {});
     window.addEventListener("keydown", onKey, true);
@@ -165,36 +171,36 @@ async function renderPhase3Settings(el) {
   try {
     [s, b] = await Promise.all([invoke("get_settings"), invoke("backup_status")]);
   } catch (e) {
-    el.innerHTML = `<section><div class="msg err">读取设置失败：${esc(e)}</div></section>`;
+    el.innerHTML = `<section><div class="msg err">${esc(t("settings.read_failed", { err: e }))}</div></section>`;
     return;
   }
   // 检索快捷键紧挨着采集快捷键显示（设置页里预留了 #search-hk）；找不到位置时放在备份前面
   const hkHtml = `
     <section>
-      <h2>检索快捷键</h2>
-      <p class="muted">在任何输入框里（比如 AI 对话框）选中你写的任务描述，按下它，直接在“找技能”里检索。</p>
+      <h2>${esc(t("settings.hk_search_title"))}</h2>
+      <p class="muted">${esc(t("settings.hk_search_desc"))}</p>
       <div class="hotkey-box" id="hk2" tabindex="0">${esc(prettyHotkey(s.search_hotkey))}</div>
-      <div class="msg" id="hk2-msg">点击上面的框，然后按下新的组合键。Esc 取消。</div>
+      <div class="msg" id="hk2-msg">${esc(t("settings.hk_hint"))}</div>
     </section>`;
   const hkSlot = document.getElementById("search-hk");
   if (hkSlot) hkSlot.innerHTML = hkHtml;
   el.innerHTML = `${hkSlot ? "" : hkHtml}
     <section>
-      <h2>云端备份</h2>
+      <h2>${esc(t("backup.title"))}</h2>
       ${b.dir
-        ? `<p>备份到：<code>${esc(b.dir)}\\Synapse 笔记</code></p>
-           <p>${b.last ? `上次备份：${esc(b.last)}` : "还没有备份过。"}</p>
-           ${b.last_error ? `<p class="msg err">上次备份失败：${esc(b.last_error)}</p>` : ""}`
-        : `<p class="muted">还没有设置。</p>`}
+        ? `<p>${esc(t("backup.dir_label"))}<code>${esc(b.dir)}\\Synapse 笔记</code></p>
+           <p>${b.last ? esc(t("backup.last", { time: b.last })) : esc(t("backup.never"))}</p>
+           ${b.last_error ? `<p class="msg err">${esc(t("backup.last_err", { err: b.last_error }))}</p>` : ""}`
+        : `<p class="muted">${esc(t("backup.not_set"))}</p>`}
       <div class="edit-row">
-        <button class="${b.dir ? "" : "primary"}" id="bk-choose">${b.dir ? "换个文件夹" : "选择备份文件夹"}</button>
-        ${b.dir ? `<button class="primary" id="bk-now">立即备份</button><button id="bk-restore">从备份恢复</button><button class="danger" id="bk-off">停止备份</button>` : ""}
+        <button class="${b.dir ? "" : "primary"}" id="bk-choose">${esc(t(b.dir ? "backup.change_dir" : "backup.choose_dir"))}</button>
+        ${b.dir ? `<button class="primary" id="bk-now">${esc(t("backup.now"))}</button><button id="bk-restore">${esc(t("backup.restore"))}</button><button class="danger" id="bk-off">${esc(t("backup.stop"))}</button>` : ""}
         <span class="msg grow" id="bk-msg"></span>
       </div>
       <ul class="tips">
-        <li>想备份到 Google Drive：安装 Google Drive 桌面版，登录后在这里选择它的同步文件夹（通常是“我的云端硬盘”），程序写进去的备份会自动上传。OneDrive、坚果云等同理。</li>
-        <li>每天自动备份一次，每次完成周回顾后也会备份。<code>备份.json</code> 是全部数据，<code>历史/</code> 保留最近 14 天，<code>知识/</code> 下每个分类一个可直接阅读的文档。</li>
-        <li>换电脑时：装好程序和同步软件，等同步完，选同一个文件夹，点“从备份恢复”。</li>
+        <li>${t("backup.tip1")}</li>
+        <li>${t("backup.tip2")}</li>
+        <li>${t("backup.tip3")}</li>
       </ul>
     </section>`;
 
@@ -206,42 +212,42 @@ async function renderPhase3Settings(el) {
 
   document.getElementById("bk-choose").addEventListener("click", async (e) => {
     const btn = e.target;
-    busy(btn, "请在弹出的窗口里选择文件夹…");
+    busy(btn, t("backup.picking"));
     try {
       const dir = await invoke("backup_choose_dir");
       if (!dir) { btn.disabled = false; msg().textContent = ""; return; }
-      msg().textContent = "正在备份…";
+      msg().textContent = t("backup.running");
       await invoke("backup_now");
       renderPhase3Settings(el);
     } catch (err) { fail(btn, err); }
   });
   document.getElementById("bk-now")?.addEventListener("click", async (e) => {
     const btn = e.target;
-    busy(btn, "正在备份…");
+    busy(btn, t("backup.running"));
     try {
       const r = await invoke("backup_now");
       btn.disabled = false;
       msg().className = "msg ok";
-      msg().textContent = `已备份 ${r.notes} 条记录、${r.categories} 个知识分类（${r.at}）。`;
+      msg().textContent = t("backup.done", { notes: r.notes, categories: r.categories, at: r.at });
     } catch (err) { fail(btn, err); }
   });
   document.getElementById("bk-restore")?.addEventListener("click", async (e) => {
     const btn = e.target;
     if (btn.dataset.confirm !== "1") {
       btn.dataset.confirm = "1";
-      btn.textContent = "确认恢复";
+      btn.textContent = t("backup.restore_confirm");
       msg().className = "msg";
-      msg().textContent = "会把备份合并进本机：本机没有的加进来，两边都有的以较新的为准，不会删掉本机较新的内容。";
+      msg().textContent = t("backup.restore_hint");
       return;
     }
-    busy(btn, "正在恢复…");
+    busy(btn, t("backup.restoring"));
     try {
       const r = await invoke("backup_restore");
       btn.disabled = false;
       btn.dataset.confirm = "";
-      btn.textContent = "从备份恢复";
+      btn.textContent = t("backup.restore");
       msg().className = "msg ok";
-      msg().textContent = `恢复完成：新增 ${r.inserted} 条，更新 ${r.updated} 条，未变 ${r.skipped} 条。`;
+      msg().textContent = t("backup.restored", { inserted: r.inserted, updated: r.updated, skipped: r.skipped });
       refreshCounts();
       invoke("get_focus").then((f) => {
         state.focus = f || "";
@@ -258,5 +264,5 @@ async function renderPhase3Settings(el) {
 }
 
 listen("backup-done", (ev) => {
-  if (!ev.payload.ok) console.warn("自动备份失败", ev.payload.error);
+  if (!ev.payload.ok) console.warn("Auto backup failed", ev.payload.error);
 });

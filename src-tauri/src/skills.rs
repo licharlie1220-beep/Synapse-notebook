@@ -1,5 +1,6 @@
 //! 第三期命令：技能检索；0.6 共用向量补算与“主攻方向”相关度排序。
 
+use crate::i18n::{self, Lang};
 use crate::{ai, db, review, search, AppState, CmdResult};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ pub(crate) fn ensure_embeddings(
     app: &AppHandle,
     cfg: &ai::Config,
     rows: &[db::SkillRow],
+    lang: Lang,
 ) -> CmdResult<HashMap<String, Vec<f32>>> {
     let embed_id = cfg.embed_id();
     let mut vecs_by_id: HashMap<String, Vec<f32>> = HashMap::with_capacity(rows.len());
@@ -32,7 +34,7 @@ pub(crate) fn ensure_embeddings(
     }
     for chunk in stale.chunks(EMBED_CHUNK_SIZE) {
         let texts: Vec<String> = chunk.iter().map(|r| r.embed_text()).collect();
-        let vecs = ai::embed(cfg, &texts, false)?;
+        let vecs = ai::embed(cfg, &texts, false, lang)?;
         let state = app.state::<AppState>();
         let conn = state.db.lock().unwrap();
         for (r, v) in chunk.iter().zip(vecs) {
@@ -57,7 +59,7 @@ fn emit_embeddings_progress(app: &AppHandle, running: bool, done: usize, total: 
 }
 
 /// 历史笔记缺失向量较多时，在后台逐批补算并每批立即落库；单实例防重入，出错即停不重复烧额度。
-fn spawn_embed_backfill(app: AppHandle, cfg: ai::Config, stale: Vec<db::SkillRow>) {
+fn spawn_embed_backfill(app: AppHandle, cfg: ai::Config, stale: Vec<db::SkillRow>, lang: Lang) {
     if stale.is_empty() {
         return;
     }
@@ -72,7 +74,7 @@ fn spawn_embed_backfill(app: AppHandle, cfg: ai::Config, stale: Vec<db::SkillRow
         let mut done = 0usize;
         for chunk in stale.chunks(EMBED_CHUNK_SIZE) {
             let texts: Vec<String> = chunk.iter().map(|r| r.embed_text()).collect();
-            match ai::embed(&cfg, &texts, false) {
+            match ai::embed(&cfg, &texts, false, lang) {
                 Ok(vecs) => {
                     let st = app.state::<AppState>();
                     let conn = st.db.lock().unwrap();
@@ -117,11 +119,11 @@ pub struct SearchResult {
     hits: Vec<SkillHit>,
 }
 
-fn keyword_hits(rows: &[db::SkillRow], query: &str) -> Vec<SkillHit> {
+fn keyword_hits(rows: &[db::SkillRow], query: &str, lang: Lang) -> Vec<SkillHit> {
     let mut hits: Vec<SkillHit> = rows
         .iter()
         .map(|r| {
-            let s = search::keyword_score(query, &r.note.content, &r.note.note, &r.note.tags);
+            let s = search::keyword_score_lang(query, &r.note.content, &r.note.note, &r.note.tags, lang);
             SkillHit { note: r.note.clone(), score: s.score, reasons: s.reasons }
         })
         .filter(|h| h.score > 0.0)
@@ -131,17 +133,22 @@ fn keyword_hits(rows: &[db::SkillRow], query: &str) -> Vec<SkillHit> {
     hits
 }
 
-fn semantic_hits(app: &AppHandle, cfg: &ai::Config, query: &str) -> CmdResult<Vec<SkillHit>> {
+fn semantic_hits(app: &AppHandle, cfg: &ai::Config, query: &str, lang: Lang) -> CmdResult<Vec<SkillHit>> {
     let rows = db::skills_for_search(&app.state::<AppState>().db.lock().unwrap())?;
-    let mut vecs_by_id = ensure_embeddings(app, cfg, &rows)?;
-    let q = ai::embed(cfg, &[query.to_string()], true)?.pop().unwrap_or_default();
+    let mut vecs_by_id = ensure_embeddings(app, cfg, &rows, lang)?;
+    let q = ai::embed(cfg, &[query.to_string()], true, lang)?.pop().unwrap_or_default();
     let mut hits: Vec<SkillHit> = rows
         .iter()
         .map(|r| {
             let v = vecs_by_id.remove(&r.note.id).unwrap_or_default();
             let cos = search::cosine(&q, &v);
-            let kw = search::keyword_score(query, &r.note.content, &r.note.note, &r.note.tags);
-            let mut reasons = vec![format!("语义相似度 {:.0}%", cos.max(0.0) * 100.0)];
+            let kw = search::keyword_score_lang(query, &r.note.content, &r.note.note, &r.note.tags, lang);
+            let pct = cos.max(0.0) * 100.0;
+            let mut reasons = vec![if lang.is_en() {
+                format!("Semantic similarity {pct:.0}%")
+            } else {
+                format!("语义相似度 {pct:.0}%")
+            }];
             reasons.extend(kw.reasons);
             SkillHit { note: r.note.clone(), score: cos + kw.score * 0.05, reasons }
         })
@@ -156,24 +163,32 @@ fn semantic_hits(app: &AppHandle, cfg: &ai::Config, query: &str) -> CmdResult<Ve
 #[tauri::command]
 pub async fn search_skills(app: AppHandle, query: String) -> CmdResult<SearchResult> {
     let query = query.trim().to_string();
-    if query.is_empty() {
-        return Err("先描述一下你要做的任务。".into());
-    }
     blocking(move || {
-        let (rows, cfg) = {
+        let (rows, cfg, lang) = {
             let state = app.state::<AppState>();
             let conn = state.db.lock().unwrap();
-            (db::skills_for_search(&conn)?, review::ai_config(&conn))
+            let lang = i18n::current(&conn);
+            if query.is_empty() {
+                return Err(lang.pick("先描述一下你要做的任务。", "Describe the task you're about to work on first.").into());
+            }
+            (db::skills_for_search(&conn)?, review::ai_config(&conn), lang)
         };
-        let provider = cfg.as_ref().map(|c| c.provider.name().to_string());
-        let keyword = |warning| SearchResult { mode: "keyword".into(), provider: provider.clone(), warning, hits: keyword_hits(&rows, &query) };
+        let provider = cfg.as_ref().map(|c| c.provider.name_for(lang).to_string());
+        let keyword = |warning| SearchResult { mode: "keyword".into(), provider: provider.clone(), warning, hits: keyword_hits(&rows, &query, lang) };
         if rows.is_empty() {
             return Ok(keyword(None));
         }
         match cfg.filter(|c| c.can_embed()) {
-            Some(cfg) => match semantic_hits(&app, &cfg, &query) {
+            Some(cfg) => match semantic_hits(&app, &cfg, &query, lang) {
                 Ok(hits) => Ok(SearchResult { mode: "semantic".into(), provider: provider.clone(), warning: None, hits }),
-                Err(e) => Ok(keyword(Some(format!("AI 检索失败，已改用关键词：{e}")))),
+                Err(e) => {
+                    let msg = if lang.is_en() {
+                        format!("AI search failed; fell back to keyword matching: {e}")
+                    } else {
+                        format!("AI 检索失败，已改用关键词：{e}")
+                    };
+                    Ok(keyword(Some(msg)))
+                }
             },
             None => Ok(keyword(None)),
         }
@@ -236,9 +251,10 @@ pub(crate) fn list_by_focus(
     category: Option<&str>,
     query: Option<&str>,
 ) -> CmdResult<Vec<db::Note>> {
-    let (focus, rows, cfg, cached_focus) = {
+    let (focus, rows, cfg, cached_focus, lang) = {
         let state = app.state::<AppState>();
         let conn = state.db.lock().unwrap();
+        let lang = i18n::current(&conn);
         let focus = db::get_focus(&conn);
         if focus.trim().is_empty() {
             return db::list_notes(&conn, category, query, false);
@@ -249,7 +265,7 @@ pub(crate) fn list_by_focus(
             .as_ref()
             .filter(|c| c.can_embed())
             .and_then(|c| db::get_cached_focus_embedding(&conn, &focus, &c.embed_id()));
-        (focus, rows, cfg, cached)
+        (focus, rows, cfg, cached, lang)
     };
     if rows.is_empty() {
         return Ok(vec![]);
@@ -259,14 +275,14 @@ pub(crate) fn list_by_focus(
         let stale: Vec<db::SkillRow> = rows.iter().filter(|r| r.needs_embedding(&embed_id)).cloned().collect();
         if stale.len() <= EMBED_CHUNK_SIZE {
             let embed_res: CmdResult<(Vec<f32>, HashMap<String, Vec<f32>>)> = (|| {
-                let note_vecs = ensure_embeddings(app, &cfg, &rows)?;
+                let note_vecs = ensure_embeddings(app, &cfg, &rows, lang)?;
                 let focus_vec = match cached_focus {
                     Some(v) => v,
                     None => {
-                        let v = ai::embed(&cfg, &[focus.clone()], true)?
+                        let v = ai::embed(&cfg, &[focus.clone()], true, lang)?
                             .pop()
                             .filter(|v| !v.is_empty())
-                            .ok_or_else(|| "主攻方向向量为空".to_string())?;
+                            .ok_or_else(|| lang.pick("主攻方向向量为空", "Empty focus embedding").to_string())?;
                         let st = app.state::<AppState>();
                         let conn = st.db.lock().unwrap();
                         let _ = db::set_cached_focus_embedding(&conn, &focus, &embed_id, &v);
@@ -288,7 +304,7 @@ pub(crate) fn list_by_focus(
                 .collect();
             let focus_vec = match cached_focus {
                 Some(v) => Some(v),
-                None => match ai::embed(&cfg, &[focus.clone()], true) {
+                None => match ai::embed(&cfg, &[focus.clone()], true, lang) {
                     Ok(mut vs) => vs.pop().filter(|v| !v.is_empty()).map(|v| {
                         let st = app.state::<AppState>();
                         let conn = st.db.lock().unwrap();
@@ -302,7 +318,7 @@ pub(crate) fn list_by_focus(
                 },
             };
             if let Some(fv) = focus_vec {
-                spawn_embed_backfill(app.clone(), cfg, stale);
+                spawn_embed_backfill(app.clone(), cfg, stale, lang);
                 return Ok(rank_by_focus(rows, &focus, Some((&fv, &existing_vecs))));
             }
         }

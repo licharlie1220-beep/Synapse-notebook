@@ -1,94 +1,173 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="76" height="76" alt="Synapse 笔记" />
+
 # Synapse 笔记
 
-Windows 托盘小工具：在任意窗口选中文字，按快捷键，一键存为「灵感 / 技能 / 知识 / 下一个就办」。
+**Windows 轻量划词采集与个人知识流转工具**  
+在任意窗口选中文字，一键按快捷键存入「灵感 / 技能 / 知识 / 下一个就办」，用每周回顾把碎片变成行动与资产。
 
-## 第一期功能
+**简体中文** · [English](README.en.md)
 
-- 托盘常驻，可设置开机自启（关闭主窗口只是隐藏到托盘，退出请用托盘菜单）。
-- 全局采集快捷键，默认 `Ctrl + Alt + Q`，可在「设置」里重新录制；被其他程序全局占用时会提示。
-- 选中文字后按快捷键，鼠标旁弹出三个按钮，点击或按 `1/2/3` 保存，`Esc` 取消。自动记录来源程序和窗口标题。
-- 笔记列表：按类别筛选、搜索、展开、编辑（可加备注、改类别）、删除。
-- 数据保存在 `%APPDATA%\com.synapse.notebook\synapse.db`（SQLite）。
+[![Release](https://img.shields.io/github/v/release/licharlie1220-beep/Synapse-notebook?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=5f8f8b)](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?logo=windows)](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest)
+[![Stack](https://img.shields.io/badge/Tauri%202-Rust%20%2B%20SQLite-24C8DB?logo=tauri)](src-tauri)
+[![Languages](https://img.shields.io/badge/UI-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-6b7280)](README.en.md)
+[![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue)](LICENSE)
 
-## 第二期功能（0.2）
+[**⬇ 直接下载最新版安装包 (.exe)**](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest/download/Synapse-Notebook-setup.exe) · [安装说明](docs/INSTALL.md) · [Releases](https://github.com/licharlie1220-beep/Synapse-notebook/releases) · [参与贡献](CONTRIBUTING.md)
 
-- **每周回顾**：默认周日 20:00 弹出通知并打开回顾页（设置里可改）；电脑关着就在下次开机时补提醒，也可以“1 小时后再提醒”。
-  1. 灵感：排进下周（自己写排期文字，不提醒）/ 先留着 / 丢弃；上周没完成的待办会再拿出来。
-  2. 技能：标上能用在哪些任务或主题上。
-  3. 知识：归到一个分类。
-  4. 完成：查看本次处理结果，写（或让 AI 生成）本周小结。
-- **下周待办**：按周列出已排期的灵感，可勾选完成、修改排期文字。
-- **AI 助手（可选）**：可选 Gemini（Google AI Studio）、DeepSeek，或其他兼容 OpenAI 接口的服务（如阿里云百炼）。配置后，技能标签、知识分类、周小结会出现“AI 建议”按钮；建议只填进输入框，由你确认保存。密钥存在 Windows 凭据管理器。**不配置也能完整使用。**
+</div>
 
-## 第三期功能（0.3）
+---
 
-- **找技能**：描述接下来要做的任务，列出相关技能并说明匹配原因，勾选后一键复制给 AI。所选 AI 服务有向量模型时用语义检索（Gemini 用 `gemini-embedding-001`；OpenAI 兼容服务可填向量模型，如百炼 `text-embedding-v4`；向量算一次存本地，换服务后自动重算）。DeepSeek 没有向量接口，和未配置 AI 时一样用关键词和标签匹配。
-- **检索快捷键**（默认 `Ctrl + Alt + S`，设置里可改）：在任何输入框（如 AI 对话框）选中任务描述，按下即检索。
-- **云端备份**：选一个文件夹，程序每天、以及每次完成周回顾后把备份写进去。把它设在 Google Drive 桌面版（或 OneDrive、坚果云）的同步文件夹里，就由同步软件上传，**不需要 Google Cloud 配置或任何账号授权**。
-  - `Synapse 笔记/备份.json`：全部数据；`历史/`：最近 14 天；`知识/<分类>.md`：每个知识分类一个可直接阅读的文档。
-  - 换电脑：装好同步软件并同步完成后，选同一个文件夹，点“从备份恢复”（合并，较新的为准）。
+## 为什么做 Synapse 笔记？
 
-## 0.5：下一个就办、记下原因、星标
+平时逛网页、读文档、和 AI 对话时，经常遇到好想法、实用技巧和值得记住的知识。复制进传统笔记软件太重，直接收藏又再也不看。
 
-- **下一个就办**：采集弹窗第 4 个分类。不进每周回顾，常驻主窗口顶部，勾选完成（记完成时间），最多 5 项未完成；满了时弹窗直接给“改存为灵感”。回顾和灵感卡片上可“升为就办”，置顶区可“降为灵感”。不做提醒。
-- **为什么记它**：采集弹窗按 `Tab` 进输入框，`Enter` 存为上次用的分类，`Alt + 1~4` 指定分类；不按 `Tab` 时 `1~4` 照旧直接保存。存在原来的备注字段里，卡片上可随时补写。
-- **星标**：手动标重要，列表可“星标优先”排序。全部离线可用。
+Synapse 笔记把整个流程压缩成闭环：
 
-## 0.6：长文摘要、主攻方向相关度排序
+```text
+任意窗口划词 ──▶ Ctrl+Alt+Q 秒存四类 ──▶ 每周日集中回顾整理 ──▶ 做任务时一键「找技能」复用
+```
 
-- **长文摘要**：配置了 AI 服务并开启“自动生成摘要”开关时，超过 100 字的新摘录会在后台异步生成一句话摘要（不阻塞采集弹窗，不发送来源窗口标题或程序名；可在设置页随时关闭自动上传）。卡片第一行加粗显示摘要并保留 2 行原文预览，点击展开全文；摘要可手动编辑或清除（不会被后台覆盖）。设置页 AI 区域可一键为旧长笔记分批补生成摘要，支持进度显示与随时中断。
-- **主攻方向相关度排序**：设置页填写「当前主攻方向」后，笔记列表可选“与主攻方向相关”实时排序（星标优先 → 相关度 → 时间），改了主攻方向立即生效。有向量模型时用语义相似度（按小批落库缓存向量，历史笔记多时后台渐进补算不卡列表、断点续算），DeepSeek、未配向量模型、未配置 AI 或断网时自动退回本地关键词重叠打分。
+- **本地优先**：全部数据存在本机 SQLite，无需注册账号，断网也能完整使用。
+- **AI 完全可选**：不配 AI 也能用齐核心流程；配了 Gemini / DeepSeek / OpenAI 兼容服务后，自动解锁长文摘要、标签/分类建议、周小结和语义检索。
+- **轻到无感**：纯 HTML/JS 前端 + Rust 后端，常驻系统托盘，内存与启动开销极低。
 
-## 安装
+---
 
-[直接下载最新版安装包](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest/download/Synapse-Notebook-setup.exe)（这个链接始终指向最新正式版），或在 [Releases](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest) 页面下载带版本号的 `Synapse-Notebook-x.y.z-setup.exe`，两者是同一个文件。浏览器和 SmartScreen 的提示、升级和卸载见 [安装说明](docs/INSTALL.md)。
+## 四个分类，各司其职
 
-想试最新的开发版：仓库 **Actions** → 最新一次成功的 “Build Windows installer” → 页面底部 **Artifacts**。
+| 分类 | 快捷键 | 定位 | 后续流转 |
+| :--- | :---: | :--- | :--- |
+| 🟣 **灵感** | `1` | 闪过的点子、想试的工具、待验证的想法 | 每周回顾时决定：排进下周 / 升为就办 / 先留着 / 丢弃 |
+| 🟢 **技能** | `2` | Prompt 技巧、工作流、命令、可复用的方法 | 回顾时打上适用场景标签，做任务时用「找技能」语义召回 |
+| 🔵 **知识** | `3` | 概念、原理、长期参考资料 | 回顾时归入分类，云端备份自动按分类导出为 Markdown |
+| 🟠 **下一个就办** | `4` | 必须尽快开动的紧要事 | 置顶在「全部」列表顶部（最多 5 项），勾选即完成，不做打扰提醒 |
 
-## 发布新版本（维护者）
+---
 
-1. 改 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 里的版本号，写好 `docs/releases/vX.Y.Z.md`，合并到 main。
-2. 打开 **Actions → Release → Run workflow**。它会打包并创建一个**草稿** Release。
-3. 在 Releases 页面检查草稿，点 **Publish release** 公开，同时生成 `vX.Y.Z` 标签。草稿里有两份相同的安装包：带版本号的和固定名 `Synapse-Notebook-setup.exe`（供官网固定下载链接用），都要保留。
+## 核心特性
+
+### ⚡ 极速划词采集与「为什么记它」
+- 在任意窗口选中文字，按 `Ctrl + Alt + Q`（可自定义），鼠标旁立刻弹出四分类悬浮窗，按 `1`–`4` 直接保存，`Esc` 取消。
+- 自动记录来源程序与窗口标题；按 `Tab` 可随手补一句「为什么记它」，再按 `Enter` 存入上次分类或 `Alt + 1~4` 指定分类。
+- 托盘常驻、支持开机自启；关闭主窗口只隐藏到托盘，退出请用托盘菜单。
+
+### 🎯 「下一个就办」与星标
+- 强制上限 **5 项**未完成，防止待办清单无限膨胀；队列满时弹窗会直接提供「改存为灵感」。
+- 灵感卡片与每周回顾均可一键「升为就办」，置顶区可随时「降为灵感」。
+- 支持手动打星标与「★ 星标优先」排序，全部离线可用。
+
+### 🗓️ 每周回顾与下周待办
+- 默认每周日 `20:00` 弹出系统通知并打开回顾页（可在设置中修改时间，关机错过会在下次开机补提醒，也支持「1 小时后再提醒」）。
+- 4 步引导完成整理：**灵感排期 → 技能打标 → 知识归类 → 写本周小结**（可由 AI 辅助生成草稿）。
+- 已排期的灵感进入「下周待办」，排期只是写给自己的软计划（不发提醒），未完成的会在下次回顾时自动带回。
+
+### 🔍 找技能 & 主攻方向相关度排序
+- **找技能**：描述接下来要做的任务，按语义相似度（或关键词 + 标签）召回相关技能并说明匹配原因，勾选后一键复制给 AI 或自己参考。也可在任意输入框（如 AI 对话框）选中任务描述，按 `Ctrl + Alt + S` 直接检索。
+- **主攻方向相关度排序**：在设置里写下「当前主攻方向」后，笔记列表可按**与主攻方向相关**实时排序（星标优先 → 相关度 → 时间）。向量按小批持久化缓存、后台渐进补算且支持断点续算；未配向量模型或断网时自动退回本地关键词打分。
+
+### ✨ 可选 AI 助手（隐私透明）
+- 支持 **Gemini（Google AI Studio）**、**DeepSeek**，以及任意 **OpenAI 兼容服务**（如阿里云百炼、OpenRouter、Ollama 等）。
+- **长文一句话摘要**：开启「自动生成摘要」开关后，超过 100 字（英文约 300 字符）的新摘录会在后台异步生成摘要（不阻塞弹窗，**从不发送来源窗口标题或程序名**）；支持手动编辑/清除（不会被覆盖），也支持在设置页一键为旧笔记分批补生成（带进度条、随时中断）。
+- AI 给出的标签、分类建议只填进输入框，由你确认后才保存。
+- DeepSeek 没有向量接口，用 DeepSeek 时找技能和主攻方向排序走关键词匹配。
+- API 密钥仅保存在 **Windows 凭据管理器**，绝不写入数据库文件，也不会进入备份。
+
+### ☁️ 零配置云端备份
+- 只需选择一个本地同步文件夹（如 **Google Drive 桌面版**、**OneDrive**、**坚果云**），程序每天及每次完成周回顾后自动写入，无需任何 OAuth 或云端 API 配置：
+  - `Synapse 笔记/备份.json`：完整数据备份
+  - `Synapse 笔记/历史/`：自动保留最近 14 天快照
+  - `Synapse 笔记/知识/<分类>.md`：按分类生成可直接阅读的 Markdown 文档
+- 换电脑时等同步完成，选择同一个文件夹点击「从备份恢复」，按较新版本智能合并，不覆盖本机较新内容。
+
+### 🎨 三套主题与中英双语
+- 内置 **雾霭（Mist）/ 夜航（Night）/ 青瓷（Celadon）** 三套主题，支持跟随 Windows 深浅色自动切换。
+- 支持 **简体中文 / English / 跟随系统** 实时切换（无需重启），界面、托盘菜单、窗口标题、通知与 AI 输出语言自动同步。
+
+---
+
+## 快捷键一览
+
+| 场景 | 快捷键 | 说明 |
+| :--- | :--- | :--- |
+| 全局采集 | `Ctrl + Alt + Q`（可改） | 采集当前选中的文字并弹出分类窗 |
+| 全局找技能 | `Ctrl + Alt + S`（可改） | 用当前选中的任务描述直接检索技能 |
+| 采集弹窗 | `1` / `2` / `3` / `4` | 直接保存为 灵感 / 技能 / 知识 / 下一个就办 |
+| 采集弹窗 | `Tab` → `Enter` / `Alt+1~4` | 填写「为什么记它」并保存 |
+| 采集弹窗 | `Esc` | 取消并关闭弹窗 |
+| 找技能 / 主攻方向 | `Ctrl + Enter` | 执行检索 / 保存主攻方向 |
+
+---
+
+## 安装与升级
+
+- **推荐方式**：[直接下载最新版安装包 `Synapse-Notebook-setup.exe`](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest/download/Synapse-Notebook-setup.exe)（永久指向最新正式版），或在 [Releases](https://github.com/licharlie1220-beep/Synapse-notebook/releases/latest) 下载带版本号的安装包。
+- **系统要求**：Windows 10 / 11（64 位），安装到当前用户目录，**不需要管理员权限**；升级时直接覆盖安装，数据与设置自动保留。
+- **数据位置**：`%APPDATA%\com.synapse.notebook\synapse.db`（SQLite），卸载时不会删除。
+- 首次安装的浏览器与 SmartScreen 提示、卸载方式详见 [安装说明](docs/INSTALL.md)。
+- 体验最新开发构建：前往仓库 **Actions → Build Windows installer → Artifacts** 下载。
+
+<details>
+<summary>维护者发布新版本流程</summary>
+
+1. 更新 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 中的版本号，并新增 `docs/releases/vX.Y.Z.md`，合并到 `main`。
+2. 在 **Actions → Release → Run workflow** 触发打包，自动创建草稿 Release。
+3. 在 Releases 页面检查草稿并点击 **Publish release**（同时生成 `vX.Y.Z` 标签）。草稿中包含带版本号和固定名 `Synapse-Notebook-setup.exe` 两份安装包，请一并保留。
+
+</details>
+
+---
 
 ## 已知局限
 
-- 取词原理是模拟一次 `Ctrl+C` 再恢复剪贴板：
-  - 禁止复制的网页/PDF、以管理员身份运行的窗口取不到字。
-  - 原剪贴板只恢复纯文本或图片，富文本格式和复制的文件列表会丢失。
-  - 开启了 Win+V 剪贴板历史时，这次复制会留在历史里。
-  - 复制失败会自动重试一次；仍失败时改用 UI Automation 直接读取选中文字（浏览器、Word 等支持）。
-  - 扫描版或图片型 PDF 没有文字层，任何方式都复制不出文字（以后可考虑接 Gemini 做 OCR）。
-  - 每次取词的步骤记录在 `%APPDATA%\com.synapse.notebook\capture.log`，不含正文。
-- 快捷键冲突只能检测“全局”占用；某个软件窗口内部自用的组合键检测不到。
-- 不记录网页 URL（需要浏览器扩展，暂未做）。
+- **取词机制**：通过模拟 `Ctrl+C` 并恢复剪贴板实现（失败时自动重试，仍失败则回退到 Windows UI Automation）：
+  - 禁止复制的网页/PDF、以管理员权限运行的窗口、无文字层的扫描版 PDF 无法取字。
+  - 恢复剪贴板仅保留纯文本与图片，富文本格式和文件复制列表会丢失；开启 `Win+V` 剪贴板历史时会留下记录。
+  - 取词步骤日志位于 `%APPDATA%\com.synapse.notebook\capture.log`（不含正文），便于排查问题。
+- **快捷键检测**：仅能检测被其他程序「全局」占用的热键，窗口内部自用快捷键需实际试用确认。
+- **来源 URL**：暂不记录网页 URL（需浏览器扩展支持）。
 
-## 开发
+---
 
-需要 Rust（stable）、Node.js 22、Windows 上的 VS Build Tools 和 WebView2。
+## 开发与架构
 
-```
+环境要求：Rust（stable）、Node.js 22、Windows 上的 VS Build Tools 与 WebView2。
+
+```bash
 npm ci
-npx tauri dev      # 调试运行
-npx tauri build    # 打包，产物在 src-tauri/target/release/bundle/nsis/
+npx tauri dev                  # 调试运行
+npx tauri build                # 打包（产物在 src-tauri/target/release/bundle/nsis/）
 cd src-tauri && cargo test --lib
 ```
 
-前端是不经打包的纯 HTML/JS（`ui/`），后端在 `src-tauri/src/`：
+前端采用零打包纯 HTML / CSS / JS（`ui/`），后端位于 `src-tauri/src/`：
 
-- `db.rs` 存储与迁移（`PRAGMA user_version`，当前 v5：在 v4 基础上新增 `ai_summary` 并支持主攻方向设置与备份兼容）。
-- `selection.rs` Windows 取词。
-- `lib.rs` 托盘、快捷键、窗口与命令（含后台摘要生成与分批补生成）。
-- `schedule.rs` 回顾时间计算；`review.rs` 回顾、待办、提醒；`ai.rs` 可选的 AI 调用（Gemini / DeepSeek / OpenAI 兼容）。
-- `search.rs` 检索打分；`skills.rs` 找技能与主攻方向相关度排序；`backup.rs` 备份到文件夹与恢复。
+| 模块 | 职责 |
+| :--- | :--- |
+| `db.rs` | SQLite 存储、数据迁移（`PRAGMA user_version = 5`）、备份导入导出 |
+| `selection.rs` | Windows 划词采集（剪贴板模拟 + UI Automation 回退） |
+| `lib.rs` | 系统托盘、全局快捷键、窗口管理、命令路由与后台摘要任务 |
+| `i18n.rs` | 系统语言检测与中英双语偏好管理 |
+| `schedule.rs` / `review.rs` | 每周回顾排程、提醒、待办与往期记录 |
+| `ai.rs` | 可选 AI 客户端（Gemini / DeepSeek / OpenAI 兼容） |
+| `search.rs` / `skills.rs` | 关键词与向量相似度打分、找技能、主攻方向相关度排序 |
+| `backup.rs` | 同步文件夹备份、14 天快照轮转与分类 Markdown 导出 |
 
-## 路线
+---
 
-1. **第一期**：采集 + 本地存储 + 浏览。
-2. **第二期**：每周回顾；灵感转为下周待办，排期为手写文字，不做提醒。
-3. **第三期**：在工具内描述任务，用 Gemini 检索相关技能；全部内容通过同步文件夹备份到 Google Drive，知识分类归档。
-4. **0.5**：下一个就办、记下原因、星标。
-5. **0.6**（当前）：长摘录的 AI 摘要、按“当前主攻方向”的相关度排序（用向量或关键词实时计算，不在入库时打分）。
+## 版本路线
+
+- **0.1**：划词采集 + 本地 SQLite 存储 + 列表浏览与搜索
+- **0.2**：每周回顾流程 + 下周待办 + 可选 Gemini 建议
+- **0.3**：语义「找技能」+ 全局检索快捷键 + 零配置云端同步文件夹备份
+- **0.4**：AI 服务三选一（Gemini / DeepSeek / OpenAI 兼容）+ 界面重设计
+- **0.5**：「下一个就办」置顶队列 + 「为什么记它」+ 星标优先
+- **0.6**：长文 AI 摘要与批量补生成 + 「当前主攻方向」相关度排序 + 三套视觉主题 + **中英双语系统（0.6.4）**
+
+---
 
 ## 开源协议与商业授权
 
@@ -102,8 +181,8 @@ Synapse 笔记是自由开源软件，以 [GNU AGPL-3.0-or-later](LICENSE) 发�
 
 ### 名称与图标
 
-“Synapse 笔记”这个名称和应用图标代表本项目的官方版本，不随开源协议授权。修改后再分发的版本请换用其他名称和图标，避免让用户误以为是官方版本；如实说明“基于 Synapse 笔记修改”没有问题。
+「Synapse 笔记」（英文名「Synapse Notebook」）这两个名称和应用图标代表本项目的官方版本，不随开源协议授权。修改后再分发的版本请换用其他名称和图标，避免让用户误以为是官方版本；如实说明「基于 Synapse 笔记修改」没有问题。
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR。提交 PR 前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)：首次贡献需要同意其中的贡献者授权条款。
+欢迎提 Issue 和 PR！提交 PR 前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)：首次贡献需要同意其中的贡献者授权条款。
