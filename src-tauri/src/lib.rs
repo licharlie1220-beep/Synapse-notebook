@@ -99,7 +99,8 @@ fn on_search_hotkey(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let cap = selection::capture();
+        let lang = current_lang(&app);
+        let cap = selection::capture(lang);
         append_capture_log(&app, &cap);
         app.state::<AppState>().capturing.store(false, Ordering::SeqCst);
         match cap.text {
@@ -120,7 +121,8 @@ fn on_hotkey(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let cap = selection::capture();
+        let lang = current_lang(&app);
+        let cap = selection::capture(lang);
         append_capture_log(&app, &cap);
         show_capture(&app, cap);
         app.state::<AppState>().capturing.store(false, Ordering::SeqCst);

@@ -102,29 +102,35 @@ impl Config {
 
 // ---------- 密钥 ----------
 
-fn entry(p: Provider) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, p.keyring_user()).map_err(|e| format!("无法访问凭据管理器：{e}"))
+fn entry(p: Provider, lang: Lang) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, p.keyring_user()).map_err(|e| {
+        if lang.is_en() { format!("Cannot access Windows Credential Manager: {e}") } else { format!("无法访问凭据管理器：{e}") }
+    })
 }
 
 pub fn load_key(p: Provider) -> Option<String> {
-    entry(p).ok()?.get_password().ok().filter(|k| !k.trim().is_empty())
+    entry(p, Lang::Zh).ok()?.get_password().ok().filter(|k| !k.trim().is_empty())
 }
 
-pub fn save_key(p: Provider, key: &str) -> Result<(), String> {
-    entry(p)?.set_password(key.trim()).map_err(|e| format!("保存密钥失败：{e}"))
+pub fn save_key(p: Provider, key: &str, lang: Lang) -> Result<(), String> {
+    entry(p, lang)?.set_password(key.trim()).map_err(|e| {
+        if lang.is_en() { format!("Failed to save the API key: {e}") } else { format!("保存密钥失败：{e}") }
+    })
 }
 
-pub fn delete_key(p: Provider) -> Result<(), String> {
-    match entry(p)?.delete_credential() {
+pub fn delete_key(p: Provider, lang: Lang) -> Result<(), String> {
+    match entry(p, lang)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("删除密钥失败：{e}")),
+        Err(e) => Err(if lang.is_en() { format!("Failed to remove the API key: {e}") } else { format!("删除密钥失败：{e}") }),
     }
 }
 
 // ---------- 调用 ----------
 
-pub(crate) fn agent() -> Result<ureq::Agent, String> {
-    let tls = native_tls::TlsConnector::new().map_err(|e| format!("初始化 TLS 失败：{e}"))?;
+pub(crate) fn agent(lang: Lang) -> Result<ureq::Agent, String> {
+    let tls = native_tls::TlsConnector::new().map_err(|e| {
+        if lang.is_en() { format!("Failed to initialize TLS: {e}") } else { format!("初始化 TLS 失败：{e}") }
+    })?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(tls))
         .timeout(Duration::from_secs(60))
@@ -157,7 +163,7 @@ fn http_error(name: &str, model: &str, code: u16, msg: &str, lang: Lang) -> Stri
 
 fn send(cfg: &Config, url: &str, model: &str, body: Value, lang: Lang) -> Result<Value, String> {
     let name = cfg.provider.name_for(lang);
-    let req = agent()?.post(url);
+    let req = agent(lang)?.post(url);
     let req = match cfg.provider {
         Provider::Gemini => req.set("x-goog-api-key", &cfg.key),
         _ => req.set("Authorization", &format!("Bearer {}", cfg.key)),
@@ -193,8 +199,8 @@ fn openai_url(base: &str, path: &str, lang: Lang) -> Result<String, String> {
     let b = b.strip_suffix("/chat/completions").unwrap_or(b).trim_end_matches('/');
     if !(b.starts_with("https://") || b.starts_with("http://")) {
         return Err(lang.pick(
-            "接口地址要以 https:// 开头，请在设置里检查。",
-            "Endpoint URL must start with https://. Please check Settings.",
+            "接口地址要以 https:// 或 http:// 开头，请在设置里检查。",
+            "Endpoint URL must start with https:// or http://. Please check Settings.",
         ).into());
     }
     Ok(format!("{b}/{path}"))

@@ -17,6 +17,13 @@ pub const REVIEW_CATEGORIES: [&str; 3] = ["inspiration", "skill", "knowledge"];
 pub const ACTION_LIMIT: i64 = 5;
 /// 满了时返回的错误以此开头，前端据此显示“改存为灵感”。
 pub const ACTION_FULL: &str = "ACTION_FULL";
+
+const NOT_FOUND_EN: &str = "Note not found or already deleted.";
+
+/// 按当前界面语言挑选报错文案。
+fn tr(conn: &Connection, zh: &str, en: &str) -> String {
+    crate::i18n::current(conn).pick(zh, en).to_string()
+}
 /// 原文超过 100 字才生成 AI 摘要。
 pub const SUMMARY_MIN_CHARS: usize = 100;
 pub const K_FOCUS: &str = "focus_text";
@@ -263,11 +270,11 @@ fn ensure_action_room(conn: &Connection, exclude: Option<&str>) -> Result<(), St
 
 pub fn insert_note(conn: &Connection, n: NewNote) -> Result<Note, String> {
     if !CATEGORIES.contains(&n.category) {
-        return Err(format!("未知分类：{}", n.category));
+        return Err(if crate::i18n::current(conn).is_en() { format!("Unknown category: {}", n.category) } else { format!("未知分类：{}", n.category) });
     }
     let content = n.content.trim();
     if content.is_empty() {
-        return Err("内容为空".into());
+        return Err(tr(conn, "内容为空", "Content is empty."));
     }
     if n.category == "action" {
         ensure_action_room(conn, None)?;
@@ -280,7 +287,7 @@ pub fn insert_note(conn: &Connection, n: NewNote) -> Result<Note, String> {
         params![id, n.category, content, n.note.trim(), n.source_title, n.source_app, ts],
     )
     .map_err(|e| e.to_string())?;
-    get_note(conn, &id)?.ok_or_else(|| "保存后读取失败".into())
+    get_note(conn, &id)?.ok_or_else(|| tr(conn, "保存后读取失败", "Saved, but failed to read it back."))
 }
 
 pub fn get_note(conn: &Connection, id: &str) -> Result<Option<Note>, String> {
@@ -344,13 +351,13 @@ pub fn update_note(
     note: &str,
 ) -> Result<Note, String> {
     if !CATEGORIES.contains(&category) {
-        return Err(format!("未知分类：{category}"));
+        return Err(if crate::i18n::current(conn).is_en() { format!("Unknown category: {category}") } else { format!("未知分类：{category}") });
     }
     let trimmed = content.trim();
     if trimmed.is_empty() {
-        return Err("内容不能为空".into());
+        return Err(tr(conn, "内容不能为空", "Content cannot be empty."));
     }
-    let cur = get_note(conn, id)?.ok_or("记录不存在或已删除")?;
+    let cur = get_note(conn, id)?.ok_or_else(|| tr(conn, "记录不存在或已删除", NOT_FOUND_EN))?;
     if cur.category != category && (category == "action" || cur.category == "action") {
         // 改进或改出“下一个就办”：状态重置为未处理，避免带着旧分类的状态（已排期/已完成）
         if category == "action" {
@@ -370,9 +377,9 @@ pub fn update_note(
         .execute(sql, params![id, category, trimmed, note, now_ms()])
         .map_err(|e| e.to_string())?;
     if changed == 0 {
-        return Err("记录不存在或已删除".into());
+        return Err(tr(conn, "记录不存在或已删除", NOT_FOUND_EN));
     }
-    get_note(conn, id)?.ok_or_else(|| "记录不存在".into())
+    get_note(conn, id)?.ok_or_else(|| tr(conn, "记录不存在", NOT_FOUND_EN))
 }
 
 /// 软删除：保留行以便同步时把“删除”传播到云端。
@@ -415,8 +422,18 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), Stri
 
 // ---------- 0.6：长文摘要与主攻方向 ----------
 
+/// 是否算“长文”。中日韩文字每字计 1，其他字符（英文字母、空格、标点）每 3 个计 1，
+/// 所以门槛约为 100 个汉字或 300 个英文字符；中英混排按比例折算。
+/// 折算值不会超过字符数，所以 notes_missing_summary 里按 length() 的 SQL 预筛选仍然成立。
 pub fn needs_summary(content: &str) -> bool {
-    content.chars().count() > SUMMARY_MIN_CHARS
+    let (cjk, other) = content.chars().fold((0usize, 0usize), |(c, o), ch| {
+        if matches!(ch as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF) {
+            (c + 1, o)
+        } else {
+            (c, o + 1)
+        }
+    });
+    cjk * 3 + other > SUMMARY_MIN_CHARS * 3
 }
 
 /// 判断某条记录此刻是否仍允许后台写入自动摘要（未被删除、原文未变、且未被手动改过/清除过）。
@@ -544,9 +561,9 @@ fn set_fields(conn: &Connection, id: &str, sql_set: &str, extra: &[&dyn rusqlite
         )
         .map_err(|e| e.to_string())?;
     if changed == 0 {
-        return Err("记录不存在或已删除".into());
+        return Err(tr(conn, "记录不存在或已删除", NOT_FOUND_EN));
     }
-    get_note(conn, id)?.ok_or_else(|| "记录不存在".into())
+    get_note(conn, id)?.ok_or_else(|| tr(conn, "记录不存在", NOT_FOUND_EN))
 }
 
 /// 灵感 → 下周待办。plan_text 是用户自己写的排期文字，不做提醒。
@@ -600,9 +617,9 @@ pub fn list_actions(conn: &Connection, done_limit: i64) -> Result<Vec<Note>, Str
 
 /// 勾选完成 / 取消完成。取消完成时也要受上限约束。
 pub fn set_action_done(conn: &Connection, id: &str, done: bool) -> Result<Note, String> {
-    let cur = get_note(conn, id)?.ok_or("记录不存在")?;
+    let cur = get_note(conn, id)?.ok_or_else(|| tr(conn, "记录不存在", NOT_FOUND_EN))?;
     if cur.category != "action" {
-        return Err("不是“下一个就办”的条目".into());
+        return Err(tr(conn, "不是“下一个就办”的条目", "This item is not a Next Action."));
     }
     if done {
         set_fields(conn, id, "status = 'done', done_at = ?2", &[])
@@ -614,7 +631,7 @@ pub fn set_action_done(conn: &Connection, id: &str, done: bool) -> Result<Note, 
 
 /// 灵感 → 下一个就办（周回顾里或灵感列表里升级）。会清掉原来的下周排期。
 pub fn promote_to_action(conn: &Connection, id: &str) -> Result<Note, String> {
-    let cur = get_note(conn, id)?.ok_or("记录不存在")?;
+    let cur = get_note(conn, id)?.ok_or_else(|| tr(conn, "记录不存在", NOT_FOUND_EN))?;
     if cur.category == "action" {
         return Ok(cur);
     }
@@ -662,7 +679,7 @@ pub fn set_skill_tags(conn: &Connection, id: &str, tags: &[String]) -> Result<No
 pub fn set_knowledge_category(conn: &Connection, id: &str, category: &str) -> Result<Note, String> {
     let c = category.trim();
     if c.is_empty() {
-        return Err("分类不能为空".into());
+        return Err(tr(conn, "分类不能为空", "Category cannot be empty."));
     }
     set_fields(conn, id, "knowledge_category = ?3, status = 'reviewed', reviewed_at = ?2", &[&c])
 }
@@ -757,7 +774,7 @@ pub fn ensure_review(conn: &Connection, period: &str, target_week: &str) -> Resu
         params![uuid::Uuid::new_v4().to_string(), period, target_week, now_ms()],
     )
     .map_err(|e| e.to_string())?;
-    get_review(conn, period)?.ok_or_else(|| "创建回顾记录失败".into())
+    get_review(conn, period)?.ok_or_else(|| tr(conn, "创建回顾记录失败", "Failed to create the review record."))
 }
 
 pub fn complete_review(conn: &Connection, period: &str, summary: &str, stats: &serde_json::Value) -> Result<Review, String> {
@@ -766,7 +783,7 @@ pub fn complete_review(conn: &Connection, period: &str, summary: &str, stats: &s
         params![period, now_ms(), summary, stats.to_string()],
     )
     .map_err(|e| e.to_string())?;
-    get_review(conn, period)?.ok_or_else(|| "回顾记录不存在".into())
+    get_review(conn, period)?.ok_or_else(|| tr(conn, "回顾记录不存在", "Review record not found."))
 }
 
 pub fn list_reviews(conn: &Connection, limit: i64) -> Result<Vec<Review>, String> {
@@ -943,7 +960,7 @@ pub struct ImportResult {
 /// 合并导入：本地没有的插入；两边都有时，updated_at 较新的一方为准。
 pub fn import_merge(conn: &mut Connection, backup: &serde_json::Value) -> Result<ImportResult, String> {
     if backup["format"] != "synapse-notebook-backup" {
-        return Err("不是 Synapse 笔记的备份文件".into());
+        return Err(tr(conn, "不是 Synapse 笔记的备份文件", "This is not a Synapse Notebook backup file."));
     }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut res = ImportResult::default();
@@ -1416,6 +1433,9 @@ mod tests {
         let long_text = "长".repeat(101);
         assert!(!needs_summary(&short_text));
         assert!(needs_summary(&long_text));
+        // 英文按约 300 个字符算
+        assert!(!needs_summary(&"a".repeat(300)));
+        assert!(needs_summary(&"a".repeat(301)));
 
         let s_short = add(&c, "knowledge", &short_text);
         let s_long = add(&c, "knowledge", &long_text);

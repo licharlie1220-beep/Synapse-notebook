@@ -9,14 +9,35 @@ fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
 }
 
-/// 切词：英文/数字按连续片段（小写），中文按 bigram（单字片段保留单字）。
+/// 英文常见虚词，不参与关键词匹配，否则 the / with 这类词会抬高分数、出现在匹配原因里。
+const EN_STOPWORDS: &[&str] = &[
+    "a", "about", "above", "after", "again", "all", "also", "am", "an", "and", "any", "are", "as", "at",
+    "be", "been", "before", "being", "below", "between", "both", "but", "by", "can", "could", "did", "do",
+    "does", "doing", "down", "during", "each", "few", "for", "from", "further", "had", "has", "have",
+    "having", "he", "her", "here", "hers", "him", "his", "how", "if", "in", "into", "is", "it", "its",
+    "just", "me", "more", "most", "my", "no", "nor", "not", "now", "of", "off", "on", "once", "only",
+    "or", "other", "our", "ours", "out", "over", "own", "same", "she", "should", "so", "some", "such",
+    "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "through",
+    "to", "too", "under", "until", "up", "us", "very", "was", "we", "were", "what", "when", "where",
+    "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your", "yours",
+    "want", "need",
+];
+
+fn is_stopword(w: &str) -> bool {
+    EN_STOPWORDS.contains(&w)
+}
+
+/// 切词：英文/数字按连续片段（小写，去掉常见虚词），中文按 bigram（单字片段保留单字）。
 pub fn tokens(text: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut word = String::new();
     let mut cjk: Vec<char> = Vec::new();
     let flush_word = |w: &mut String, out: &mut HashSet<String>| {
         if w.chars().count() >= 2 {
-            out.insert(w.to_lowercase());
+            let lower = w.to_lowercase();
+            if !is_stopword(&lower) {
+                out.insert(lower);
+            }
         }
         w.clear();
     };
@@ -146,6 +167,15 @@ mod tests {
         let hit = keyword_score_lang("build a rust tray app", "tauri desktop guide", "", &tags, crate::i18n::Lang::En);
         assert!(hit.score > 0.0);
         assert_eq!(hit.reasons[0], "Tag \"rust\"");
+    }
+
+    #[test]
+    fn english_stopwords_do_not_match() {
+        let t = tokens("Build a tool with the database and SQLite");
+        assert!(!t.contains("the") && !t.contains("with") && !t.contains("and"));
+        assert!(t.contains("build") && t.contains("database") && t.contains("sqlite"));
+        let miss = keyword_score_lang("set up the project with a plan", "notes on the history of the web", "", &[], crate::i18n::Lang::En);
+        assert_eq!(miss.score, 0.0);
     }
 
     #[test]

@@ -108,7 +108,7 @@ fn check_due(app: &AppHandle) {
             .title(lang.pick("该做每周回顾了", "Time for your weekly review"))
             .body(lang.pick(
                 "整理这周收集的灵感、技能和知识，给下周排个计划。",
-                "Organize the inspirations, skills, and knowledge you saved this week and plan next week.",
+                "Sort through the ideas, skills, and knowledge you saved this week and plan next week.",
             ))
             .show();
         crate::show_main(app, Some("review"));
@@ -371,7 +371,7 @@ fn reviewed_since_raw(conn: &rusqlite::Connection, since: i64, lang: Lang) -> Cm
                         format!("排进下周：{p}")
                     }
                 }
-                ("inspiration", "archived") => lang.pick("丢弃", "Archived").into(),
+                ("inspiration", "archived") => lang.pick("丢弃", "Discarded").into(),
                 ("inspiration", _) => lang.pick("先留着", "Kept for later").into(),
                 ("skill", _) => {
                     let list: Vec<String> = serde_json::from_str(&tags).unwrap_or_default();
@@ -389,7 +389,7 @@ fn reviewed_since_raw(conn: &rusqlite::Connection, since: i64, lang: Lang) -> Cm
                 _ => status.clone(),
             };
             let label = match cat.as_str() {
-                "inspiration" => lang.pick("灵感", "Inspiration"),
+                "inspiration" => lang.pick("灵感", "Idea"),
                 "skill" => lang.pick("技能", "Skill"),
                 "action" => lang.pick("下一个就办", "Next Action"),
                 _ => lang.pick("知识", "Knowledge"),
@@ -494,7 +494,7 @@ pub async fn ai_set_key(
     }
     let c2 = cfg.clone();
     tauri::async_runtime::spawn_blocking(move || ai::test(&c2, lang)).await.map_err(|e| e.to_string())??;
-    ai::save_key(p, &key)?;
+    ai::save_key(p, &key, lang)?;
     let state = app.state::<AppState>();
     let conn = state.db.lock().unwrap();
     db::set_setting(&conn, &model_key(p), &cfg.model)?;
@@ -510,7 +510,7 @@ pub async fn ai_set_key(
 #[tauri::command]
 pub fn ai_clear_key(state: State<AppState>, provider: String) -> CmdResult<()> {
     let lang = i18n::current(&state.db.lock().unwrap());
-    ai::delete_key(ai::Provider::parse(&provider).ok_or_else(|| lang.pick("未知的 AI 服务", "Unknown AI provider"))?)
+    ai::delete_key(ai::Provider::parse(&provider).ok_or_else(|| lang.pick("未知的 AI 服务", "Unknown AI provider"))?, lang)
 }
 
 fn ai_ctx(app: &AppHandle) -> CmdResult<(ai::Config, Lang)> {
